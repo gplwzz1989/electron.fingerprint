@@ -1,0 +1,172 @@
+import type { ChildProcess } from 'node:child_process'
+import type { MediaPlatformService, Reply, TaskEvent } from '../../types/media-platform-api'
+
+const { fork }: typeof import('node:child_process') = require('node:child_process')
+const crypto: typeof import('node:crypto') = require('node:crypto')
+const path: typeof import('node:path') = require('node:path')
+
+interface NodeManifest {
+  format: 'media-platform-node-release/1'
+  version: string
+  apiVersion: 'media-platform-api/1'
+  runtime: { kind: 'node'; minVersion: string }
+  entry: { file: string; sha256: string; bytes: number }
+}
+interface NodeRelease { directory: string; manifest: NodeManifest }
+type CoreOperation = 'getCapabilities' | 'submitPublish' | 'queryPublishOptions' | 'getPlatformIdentity' | 'getPublishState' | 'cancelPublish' | 'resumePublish' | 'checkPublishStatus'
+interface PendingCall { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+
+class MediaNodeRuntime {
+  private readonly stateDirectory: string
+  private readonly encryptionKey: Uint8Array
+  private readonly onEvent: (event: TaskEvent) => void | Promise<void>
+  private readonly pending = new Map<string, PendingCall>()
+  private readonly activeJobs = new Map<string, number>()
+  private readonly sequences = new Map<string, { sequence: number; active: boolean }>()
+  private child?: ChildProcess
+  private release?: NodeRelease
+  private candidate?: NodeRelease
+  private switching?: Promise<void>
+  private stopping = false
+  private initialized = false
+
+  constructor(input: { stateDirectory: string; encryptionKey: Uint8Array; onEvent: (event: TaskEvent) => void | Promise<void> }) {
+    this.stateDirectory = input.stateDirectory
+    this.encryptionKey = new Uint8Array(input.encryptionKey)
+    this.onEvent = input.onEvent
+  }
+
+  get available(): boolean { return this.initialized && Boolean(this.child?.connected) }
+  get current(): NodeManifest | undefined { return this.available ? structuredClone(this.release?.manifest) : undefined }
+
+  async useRelease(input: NodeRelease): Promise<void> {
+    if (this.stopping) throw new Error('发布执行层正在退出。')
+    if (this.release?.manifest.entry.sha256 === input.manifest.entry.sha256 && this.available) return
+    this.candidate = input
+    if (!this.activeJobs.size && !this.pending.size) await this.activate()
+  }
+
+  async call<K extends CoreOperation>(input: { operation: K; payload: Parameters<MediaPlatformService[K]>[0] }): Promise<Awaited<ReturnType<MediaPlatformService[K]>>> {
+    if (this.switching) await this.switching
+    if (!this.available && this.candidate) await this.activate()
+    if (!this.available || this.stopping) throw new Error('平台发布能力尚未就绪，请检查客户端能力版本。')
+    const result = await this.rpc(input)
+    if (input.operation === 'submitPublish') {
+      const admission = result as Awaited<ReturnType<MediaPlatformService['submitPublish']>>
+      if (admission.ok) for (const entry of admission.data.accepted) {
+        const known = this.sequences.get(entry.jobId)
+        if (!known || known.active) this.activeJobs.set(entry.jobId, known?.sequence ?? 0)
+      }
+    }
+    this.activateWhenIdle()
+    return result as Awaited<ReturnType<MediaPlatformService[K]>>
+  }
+
+  async dispose(input: { mode: 'drain' | 'cancel' }): Promise<void> {
+    this.stopping = true
+    if (this.switching) await this.switching.catch(() => {})
+    try {
+      if (this.available) await this.rpc({ operation: 'dispose', payload: input, timeoutMs: input.mode === 'drain' ? 1800000 : 20000 })
+    } finally {
+      const child = this.child
+      child?.kill()
+      if (child) this.disconnected(child)
+      this.child = undefined
+      this.initialized = false
+      this.encryptionKey.fill(0)
+    }
+  }
+
+  private activate(): Promise<void> {
+    if (this.switching) return this.switching
+    const candidate = this.candidate
+    if (!candidate) return Promise.resolve()
+    const operation = (async () => {
+      if (this.available) await this.rpc({ operation: 'dispose', payload: { mode: 'drain' }, timeoutMs: 30000 })
+      const old = this.child
+      if (old && old.exitCode === null) {
+        await new Promise<void>(resolve => {
+          old.once('exit', () => resolve())
+          if (!old.connected) old.kill()
+        })
+      }
+      this.initialized = false
+      const child = fork(path.join(__dirname, 'media-publish-worker.js'), [], {
+        execPath: process.execPath, execArgv: [], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'advanced', windowsHide: true
+      })
+      this.child = child
+      child.on('message', value => this.receive(value))
+      child.on('error', () => this.disconnected(child))
+      child.on('exit', () => this.disconnected(child))
+      const initialized = await this.rpc({ operation: 'initialize', payload: {
+        ...candidate, ...candidate.manifest, stateDirectory: this.stateDirectory, encryptionKey: this.encryptionKey
+      } }) as Reply<unknown>
+      if (!initialized.ok) { child.kill(); throw new Error(initialized.error.message) }
+      this.release = candidate
+      if (this.candidate === candidate) this.candidate = undefined
+      this.initialized = true
+    })()
+    this.switching = operation.finally(() => { this.switching = undefined })
+    return this.switching
+  }
+
+  private receive(value: unknown): void {
+    if (!value || typeof value !== 'object') return
+    const message = value as { type?: string; id?: string; result?: unknown; event?: TaskEvent }
+    if (message.type === 'reply' && typeof message.id === 'string') {
+      const call = this.pending.get(message.id)
+      if (!call) return
+      clearTimeout(call.timer)
+      this.pending.delete(message.id)
+      call.resolve(message.result)
+      return
+    }
+    const event = message.event
+    if (message.type !== 'event' || !event || typeof event.jobId !== 'string' || !Number.isSafeInteger(event.sequence) || !event.snapshot) return
+    const previous = this.sequences.get(event.jobId)
+    if (previous && event.sequence <= previous.sequence) return
+    const active = ['queued', 'running', 'waiting-user', 'reconciling'].includes(event.snapshot.state)
+    this.sequences.set(event.jobId, { sequence: event.sequence, active })
+    if (active) this.activeJobs.set(event.jobId, event.sequence)
+    else this.activeJobs.delete(event.jobId)
+    void Promise.resolve().then(() => this.onEvent(structuredClone(event))).catch(() => {})
+    this.activateWhenIdle()
+  }
+
+  private rpc(input: { operation: string; payload: unknown; timeoutMs?: number }): Promise<unknown> {
+    const child = this.child
+    if (!child?.connected) return Promise.reject(new Error('发布执行进程已断开，请先核对任务状态。'))
+    return new Promise((resolve, reject) => {
+      const id = crypto.randomUUID()
+      const timer = setTimeout(() => {
+        reject(new Error('发布执行进程响应超时，请先核对任务状态。'))
+      }, input.timeoutMs ?? 60000)
+      this.pending.set(id, { resolve, reject, timer })
+      child.send({ id, operation: input.operation, payload: input.payload }, error => {
+        if (!error) return
+        clearTimeout(timer)
+        this.pending.delete(id)
+        reject(new Error('发布指令发送未完成，请先核对任务状态。'))
+      })
+    })
+  }
+
+  private disconnected(child: ChildProcess): void {
+    if (this.child !== child) return
+    this.initialized = false
+    if (!this.stopping && !this.switching && this.release) this.candidate = this.release
+    this.activeJobs.clear()
+    for (const call of this.pending.values()) {
+      clearTimeout(call.timer)
+      call.reject(new Error('发布执行进程已退出，请先核对任务状态。'))
+    }
+    this.pending.clear()
+  }
+
+  private activateWhenIdle(): void {
+    if (!this.stopping && this.candidate && !this.switching && !this.activeJobs.size && !this.pending.size) void this.activate().catch(() => {})
+  }
+}
+
+module.exports = { MediaNodeRuntime }

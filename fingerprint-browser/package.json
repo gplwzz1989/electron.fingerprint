@@ -42,6 +42,7 @@
   ],
   "license": "MIT",
   "scripts": {
+    "build:media-publish": "node --experimental-strip-types scripts/build-media-publish.ts",
     "start": "node scripts/start.js",
     "watch": "node scripts/watch.js",
     "package": "pwsh -NoProfile -File scripts/package.ps1 -Environment prod",

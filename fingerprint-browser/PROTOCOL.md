@@ -26,6 +26,7 @@
 | `closeSession({id})` | 释放观察；仅创建观察的首页可以操作 |
 | `updateStatus()` / `checkUpdates()` / `installUpdate()` | 更新状态、检查及经用户确认安装 |
 | `onTabsChanged(callback)` / `onUpdateChanged(callback)` | 订阅状态，返回取消订阅函数 |
+| `onMediaPublishEvent({listener})` | 固定首页接收标准发布 TaskEvent，返回取消监听函数；主进程发送前校验任务归属并脱敏，回调仅保留在网页端 |
 
 `browserApi` 保留具名的原生环境、代理、动作和参数校验接口。基座不自动生成业务指纹；第三方可显式提供参数，或使用下述加密启动协议。原生桥接不向网页开放文件系统、任意 IPC 或私钥。
 
@@ -49,6 +50,26 @@
 不同首页来源及资源范围会映射到不同本机环境，避免同名资源复用会话。标签状态的 `externalReference` 包含 `origin/scope/resourceId`，业务应用可自行映射展示；基座不解释它们的业务含义。
 
 0.4.0 起新授权额外按 `authorizationOperationId` 隔离本机目录，不复用所选模板环境的登录态，也不清理模板环境数据。平台入口由客户端能力包读取；客户端在授权页面完成采集后保存本机操作标识，账号后续打开时可按环境与操作标识复用匹配目录。重新授权及检测使用原环境的本机会话。固定首页不再为授权调用 SaaS 环境启动接口。
+
+## 图文发布 JSAPI
+
+功能包就绪后，`runtime().capabilities` 包含 `media-publish-v1` 与 `media-publish-options-v1`。以下接口仅固定首页可调用，所有调用均为单对象参数，沿用标准成功或中文失败信封。
+
+| 方法 | 用途 |
+| --- | --- |
+| `mediaPublishCapabilities({contentType?,platformKey?,context?})` | 返回包内能力、clientId、当前包与更新状态 |
+| `submitMediaPublish({protocol:'client-media/1',requestId,items:[{dispatchId,task}]})` | 接收 SaaS 服务端组装的完整 `PublishTaskV1`，转交包的 submitPublish |
+| `queryMediaPublishOptions(input)` | 转交标准辅助查询，context 由 SaaS 服务端按权限提供 |
+| `readMediaPublish({jobIds?,taskIds?,afterSequence?})` | 按已登记的调用来源与任务映射补读快照和事件，至少提供一种标识 |
+| `cancelMediaPublish({jobId,reason?})` | 转交原执行任务的取消请求 |
+| `resumeMediaPublish({jobId,action,challengeId?,response?,context?})` | 继续人工验证或核对原任务结果 |
+| `onMediaPublishEvent({listener})` | Push 标准 TaskEvent，返回取消监听函数 |
+
+SaaS Web 将用户配置提交业务服务端。服务端校验用户、账号和素材权限，读取正式账号的 Cookie、localStorage、媒体号信息与网络配置，按核心 DTO 组装任务后返回 Web。Web 在内存中经 JSAPI 转交，客户端直接提交包执行。客户端按固定首页与 task/job 归属过滤事件，Web 收到后提交 SaaS 保存。任务事件、业务快照和日志均排除凭据。
+
+客户端从部署配置 `mediaPlatformManifestUrl` 检查独立 `media-platform-node-release/1` 清单，校验最低 Node、版本、字节数和 SHA-256。功能包在独立完整 Node 进程加载，实例共用包内调度。更新等待旧实例任务排空与 dispose，异常时保留已校验版本。持久化状态由包加密保存并恢复原任务，刷新补读与恢复沿用原 taskId/jobId。
+
+开发时可用 `FP_MEDIA_PLATFORM_RUNTIME_DIR` 指定已构建种子目录，正式打包提供 `resources/media-platform-node`。后台上传同次构建的 CJS 与清单，Node 包内版本与清单版本一致。同版本内容保持固定。旧授权和 RPA 继续使用各自清单。
 
 ## 信任与版本
 

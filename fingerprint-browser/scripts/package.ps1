@@ -6,7 +6,8 @@ param(
   [string]$AppUrl,
   [ValidateSet('dev', 'test', 'prod')][string]$Environment = 'prod',
   [string]$BuildConfig,
-  [string]$PlatformRuntimeRoot = $env:FP_PLATFORM_RUNTIME_DIR
+  [string]$PlatformRuntimeRoot = $env:FP_PLATFORM_RUNTIME_DIR,
+  [string]$MediaPlatformRuntimeRoot = $env:FP_MEDIA_PLATFORM_RUNTIME_DIR
 )
 
 $ErrorActionPreference = 'Stop'
@@ -89,6 +90,16 @@ try {
   if ($LASTEXITCODE -ne 0) { throw '平台能力包不可用，已保留旧产物。' }
   $platformManifest = Get-Content -LiteralPath (Join-Path $PlatformRuntimeRoot 'manifest.json') -Raw -Encoding utf8 | ConvertFrom-Json
 
+  if (!$MediaPlatformRuntimeRoot) { $MediaPlatformRuntimeRoot = Join-Path $projectRoot 'media-platform-node' }
+  $MediaPlatformRuntimeRoot = (Resolve-Path -LiteralPath $MediaPlatformRuntimeRoot).Path
+  if ($MediaPlatformRuntimeRoot.StartsWith($distRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Node 发布功能包输入不能位于待清理目录。' }
+  $mediaManifest = Get-Content -LiteralPath (Join-Path $MediaPlatformRuntimeRoot 'node-manifest.json') -Raw -Encoding utf8 | ConvertFrom-Json
+  if ($mediaManifest.format -ne 'media-platform-node-release/1' -or $mediaManifest.apiVersion -ne 'media-platform-api/1' -or $mediaManifest.entry.file -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]*\.cjs$' -or $mediaManifest.entry.bytes -gt 16777216) { throw 'Node 发布功能包清单无效。' }
+  $mediaEntry = Join-Path $MediaPlatformRuntimeRoot $mediaManifest.entry.file
+  if ((Get-Item -LiteralPath $mediaEntry).Length -ne $mediaManifest.entry.bytes -or (Get-FileHash -LiteralPath $mediaEntry -Algorithm SHA256).Hash.ToLowerInvariant() -ne $mediaManifest.entry.sha256) { throw 'Node 发布功能包校验失败，已保留旧产物。' }
+  & node --experimental-strip-types (Join-Path $PSScriptRoot 'build-media-publish.ts')
+  if ($LASTEXITCODE -ne 0) { throw '发布桥接 TypeScript 编译失败，已保留旧产物。' }
+
   if (!$Compiler) { $Compiler = Join-Path $env:LOCALAPPDATA 'electron-builder/Cache/nsis/nsis-3.0.4.1/makensis.exe' }
   if (!(Test-Path -LiteralPath $Compiler)) { throw '未找到安装包编译工具。' }
   if (!$ResourceEditor) { $ResourceEditor = Join-Path $env:LOCALAPPDATA 'electron-builder/Cache/winCodeSign/winCodeSign-2.6.0/rcedit-x64.exe' }
@@ -159,6 +170,9 @@ try {
   $platformDestination = Join-Path $payload 'resources/platform-runtime'
   New-Item -ItemType Directory -Path $platformDestination -Force | Out-Null
   foreach ($file in @('manifest.json', $platformManifest.file, $platformManifest.rpa.file)) { Copy-Item -LiteralPath (Join-Path $PlatformRuntimeRoot $file) -Destination $platformDestination -Force }
+  $mediaDestination = Join-Path $payload 'resources/media-platform-node'
+  New-Item -ItemType Directory -Path $mediaDestination -Force | Out-Null
+  foreach ($file in @('node-manifest.json', $mediaManifest.entry.file)) { Copy-Item -LiteralPath (Join-Path $MediaPlatformRuntimeRoot $file) -Destination $mediaDestination -Force }
   New-Item -ItemType Directory -Path $application -Force | Out-Null
   Get-ChildItem -LiteralPath $projectRoot -File -Filter '*.js' | Copy-Item -Destination $application -Force
   foreach ($file in @('browser-shell.html', 'browser-shell.css', 'new-tab.html', 'new-tab.css', 'update-installer.ps1')) {
@@ -173,6 +187,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $projectRoot "renderer/$file") -Destination (Join-Path $application 'renderer') -Force
   }
   $clientSettings = @{
+    mediaPlatformManifestUrl = $environmentConfig.$Environment.mediaPlatformManifestUrl
     platformManifestUrl = $environmentConfig.$Environment.platformManifestUrl
     environment = $Environment
     appUrl = [string]$validatedUrl

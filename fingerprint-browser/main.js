@@ -19,6 +19,8 @@ const { PlatformRuntime } = require('./platform-runtime')
 const { PlatformPackageManager } = require('./platform-package-manager')
 let platformPackages
 let platformRuntime
+const { MediaPublishHost, MediaClientError } = require('./media-publish-host')
+let mediaPublishHost
 const { TabBrowser } = require('./browser-tabs')
 const { TaskRepository } = require('./task-repository')
 const { TaskGateway } = require('./task-gateway')
@@ -415,15 +417,22 @@ function registerIpc () {
   const channels = new WeakMap()
   const handle = (channel, listener) => ipcMain.handle(channel, async (event, ...args) => {
     channels.set(event, channel)
-    try { assertTrusted(event); return await listener(event, ...args) } catch (error) { return { ok: false, error: error instanceof ProfileValidationError ? error.message : '客户端操作未完成，请重试。' } }
+    try { assertTrusted(event); return await listener(event, ...args) } catch (error) { return { ok: false, error: error instanceof ProfileValidationError || error instanceof MediaClientError ? error.message : '客户端操作未完成，请重试。', ...(error instanceof MediaClientError ? { code: error.code, retryable: false } : {}) } }
   })
   // 固定工作空间、客户端标签栏和系统创建标签按实际来源及授权调用接口，普通网页不能提权。
   function assertTrusted (event) {
     if (quitting) throw new ProfileValidationError('应用正在退出，请稍后重新打开。')
     capabilityRegistry.assert(event, channels.get(event))
   }
+  for (const [action, method] of Object.entries({ capabilities: 'capabilities', submit: 'submit', options: 'query', read: 'read', cancel: 'cancel', resume: 'resume' })) {
+    handle('media-publish:' + action, async (event, input) => {
+      if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以调用发布功能。')
+      if (!mediaPublishHost) throw new MediaClientError('CAPABILITY_UNAVAILABLE', '发布执行层尚未初始化完成。')
+      return await mediaPublishHost[method](input)
+    })
+  }
   handle('application:runtime', async event => {
-    try { assertTrusted(event); return { ok: true, platform: process.platform, chromiumVersion: process.versions.chrome, environment: clientConfig.environment, protocolVersion: 1, appName: clientConfig.appName } } catch { return { ok: false, error: '当前页面无权访问本机能力。' } }
+    try { assertTrusted(event); return { ok: true, platform: process.platform, chromiumVersion: process.versions.chrome, environment: clientConfig.environment, protocolVersion: 1, appName: clientConfig.appName, capabilities: mediaPublishHost?.available ? ['media-publish-v1', 'media-publish-options-v1'] : [] } } catch { return { ok: false, error: '当前页面无权访问本机能力。' } }
   })
   handle('system:get-runtime', async (event, req) => {
     try {
@@ -1970,6 +1979,8 @@ async function start () {
     await platformPackages.initialize()
     platformRuntime = platformPackages.runtime
     void platformPackages.check().then(() => { if (platformPackages.runtime) platformRuntime = platformPackages.runtime })
+    mediaPublishHost = new MediaPublishHost({ directory: path.join(app.getPath('userData'), 'media-publish'), homeUrl: clientConfig.appUrl, bundledDirectory: (!app.isPackaged && process.env.FP_MEDIA_PLATFORM_RUNTIME_DIR) || path.join(process.resourcesPath, 'media-platform-node'), manifestUrl: clientConfig.mediaPlatformManifestUrl, channel: clientConfig.environment, protection: createLocalProfileProtection(safeStorage), getHome: () => dashboardView?.webContents || null })
+    try { await mediaPublishHost.initialize() } catch { console.warn('[发布执行层初始化未完成]') }
     const { recovered } = await loadProfiles()
     environmentRepository = new EnvironmentRepository(app.getPath('userData'), undefined, createLocalProfileProtection(safeStorage))
     await environmentRepository.load()
@@ -2108,6 +2119,7 @@ app.on('before-quit', event => {
       }
     }
     await automationServer?.stop()
+    await mediaPublishHost?.dispose()
     await tabBrowser?.shutdown()
     await environmentRepository?.waitForWrites()
     await groupRepository?.waitForWrites()

@@ -6,6 +6,25 @@ const pkg = require('../index')
 const { parseArgs } = require('../bin/cli')
 const metadata = require('../package.json')
 
+test('Electron 通过默认应用加载目录时启动主进程；作为其他应用的库引用时导出 API', () => {
+  const fs = require('node:fs')
+  const vm = require('node:vm')
+  const root = path.resolve(__dirname, '..')
+  const source = fs.readFileSync(path.join(root, 'index.js'), 'utf8')
+  for (const [argument, expected] of [[root, 1], [path.join(root, 'index.js'), 1], [path.join(root, 'other-app.js'), 0]]) {
+    let started = 0
+    const fakeRequire = name => {
+      if (name === './main.js') { started++; return {} }
+      if (name === './launcher') return { ...require('../launcher'), projectRoot: root }
+      if (name === 'node:path') return path
+      return require(name.startsWith('./') ? path.join(root, name) : name)
+    }
+    fakeRequire.main = undefined
+    vm.runInNewContext(source, { require: fakeRequire, module: { exports: {} }, __filename: path.join(root, 'index.js'), process: { versions: { electron: '37.2.6' }, type: 'browser', defaultApp: true, argv: ['electron', argument] } })
+    assert.equal(started, expected)
+  }
+})
+
 test('NPM 包入口完整导出核心 API 与协议常量', () => {
   assert.equal(typeof pkg.launch, 'function')
   assert.equal(typeof pkg.getLaunchOptions, 'function')

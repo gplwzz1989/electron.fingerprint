@@ -31,7 +31,9 @@ const {
 } = require('./profile-store')
 
 // 当 Electron 运行时直接将本项目作为应用主进程加载时（如 electron . 或打包运行环境）
-if (process.versions?.electron && require.main === module) {
+const electronArgument = process.argv[1] && require('node:path').resolve(process.argv[1])
+const electronApplicationEntry = process.defaultApp && (electronArgument === projectRoot || electronArgument === __filename)
+if (process.versions?.electron && process.type === 'browser' && (require.main === module || electronApplicationEntry)) {
   require('./main.js')
 } else {
   module.exports = {

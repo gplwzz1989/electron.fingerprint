@@ -78,6 +78,24 @@ contextBridge.exposeInMainWorld('desktopBridge', {
   startPlatformTask: payload => ipcRenderer.invoke('platform:start', payload),
   pollPlatformTask: payload => ipcRenderer.invoke('platform:poll', payload),
   cancelPlatformTask: payload => ipcRenderer.invoke('platform:cancel', payload),
+  mediaPublishCapabilities: input => ipcRenderer.invoke('media-publish:capabilities', input || {}),
+  submitMediaPublish: input => ipcRenderer.invoke('media-publish:submit', input),
+  queryMediaPublishOptions: input => ipcRenderer.invoke('media-publish:options', input),
+  readMediaPublish: input => ipcRenderer.invoke('media-publish:read', input),
+  cancelMediaPublish: input => ipcRenderer.invoke('media-publish:cancel', input),
+  resumeMediaPublish: input => ipcRenderer.invoke('media-publish:resume', input),
+  // 发布事件只在固定受信首页接收；任务归属与事件脱敏由主进程在发送前校验。
+  onMediaPublishEvent: input => {
+    if (!input || typeof input.listener !== 'function') throw new TypeError('请提供有效的发布事件监听函数。')
+    const callback = input.listener
+    const listener = (_event, payload) => {
+      try { callback(payload) } catch {
+        console.error('[media publish observer failed]')
+      }
+    }
+    ipcRenderer.on('media-publish:event', listener)
+    return () => ipcRenderer.removeListener('media-publish:event', listener)
+  },
   executeTask: payload => ipcRenderer.invoke('task:execute', payload),
   queryTask: payload => ipcRenderer.invoke('task:query', payload),
   cancelTask: payload => ipcRenderer.invoke('task:cancel', payload),

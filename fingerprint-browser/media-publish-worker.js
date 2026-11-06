@@ -1,0 +1,65 @@
+// 由 scripts/build-media-publish.ts 从 TypeScript 源码生成。
+                                                                                                          
+
+const fs                           = require('node:fs')
+const crypto                               = require('node:crypto')
+const path                             = require('node:path')
+
+const operations = ['getCapabilities', 'submitPublish', 'queryPublishOptions', 'getPlatformIdentity', 'getPublishState', 'cancelPublish', 'resumePublish', 'checkPublishStatus']         
+                                              
+                                                                                                             
+                                                                                                                                                                                              
+
+class MediaPublishWorker {
+          service                       
+          initializing = false
+
+  async receive(value         )                {
+    const request = value                        
+    if (!request || typeof request.id !== 'string' || typeof request.operation !== 'string') return
+    try {
+      let result         
+      if (request.operation === 'initialize') result = await this.initialize(request.payload                  )
+      else if (request.operation === 'dispose') {
+        if (!this.service) throw new Error('尚未初始化')
+        const input = request.payload                                
+        result = await this.service.dispose(input)
+      } else {
+        if (!this.service || !operations.includes(request.operation)) throw new Error('操作不可用')
+        const method = this.service[request.operation]                                        
+        result = await method.call(this.service, request.payload)
+      }
+      process.send?.({ type: 'reply', id: request.id, result }, undefined, undefined, () => {
+        if (request.operation === 'dispose') process.disconnect?.()
+      })
+    } catch {
+      process.send?.({ type: 'reply', id: request.id, result: { ok: false, error: { code: 'MEDIA_RUNTIME_ERROR', message: '发布执行进程暂不可用，请核对任务状态后重试。', retryable: false } } })
+    }
+  }
+
+          async initialize(input                )                   {
+    if (this.service || this.initializing) throw new Error('重复初始化')
+    this.initializing = true
+    if (!input || !/^[a-zA-Z0-9._-]+\.cjs$/.test(input.entry.file)) throw new Error('入口无效')
+    const file = path.resolve(input.directory, input.entry.file)
+    if (path.dirname(file) !== path.resolve(input.directory)) throw new Error('入口越界')
+    if (!Number.isSafeInteger(input.entry.bytes) || input.entry.bytes > 16 * 1024 * 1024 || fs.statSync(file).size !== input.entry.bytes) throw new Error('入口大小无效')
+    const bytes = fs.readFileSync(file)
+    if (bytes.length !== input.entry.bytes || crypto.createHash('sha256').update(bytes).digest('hex') !== input.entry.sha256) throw new Error('摘要不一致')
+    const loaded          = require(file)
+    if (!loaded || typeof loaded !== 'object') throw new Error('模块无效')
+    const entry = loaded                                                                                                                                 
+    if (entry.apiVersion !== input.apiVersion || entry.packageVersion !== input.version || typeof entry.createMediaPlatform !== 'function') throw new Error('模块版本不一致')
+    this.service = entry.createMediaPlatform({
+      state: { mode: 'file', directory: input.stateDirectory, encryptionKey: new Uint8Array(input.encryptionKey) },
+      onEvent: (event           ) => { process.send?.({ type: 'event', event }) }
+    })
+    for (const operation of operations) if (typeof this.service[operation] !== 'function') throw new Error('模块接口不完整')
+    return { ok: true, data: { apiVersion: entry.apiVersion, packageVersion: entry.packageVersion } }
+  }
+}
+
+const worker = new MediaPublishWorker()
+process.on('message', value => { void worker.receive(value) })
+process.on('disconnect', () => { process.exit(0) })
+
