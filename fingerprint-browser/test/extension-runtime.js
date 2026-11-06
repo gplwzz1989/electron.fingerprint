@@ -62,6 +62,9 @@ async function run () {
   const management = await waitFor(() => webContents.getAllWebContents().find(contents => contents.getURL().endsWith('/extensions.html')))
   await waitFor(async () => management.executeJavaScript('Boolean(window.extensionManager)'))
   assert.equal((await management.executeJavaScript('window.extensionManager.list()')).ok, true)
+  await waitFor(() => host.executeJavaScript('document.getElementById("address").value === "qijie:extention-manage"'))
+  assert.deepEqual(await host.executeJavaScript('({title:document.getElementById("address").title,readOnly:document.getElementById("address").readOnly})'), { title: 'qijie:extention-manage', readOnly: true })
+  results.push('插件管理地址栏及悬浮提示显示自定义别名，地址只读且本地页面权限有效')
   results.push('真实右上角菜单打开插件管理页，受限桥接可用')
   assert.equal((await management.executeJavaScript('window.extensionManager.install("directory")')).ok, true)
   const id = (await management.executeJavaScript('window.extensionManager.list()')).extensions[0].id
@@ -75,6 +78,8 @@ async function run () {
   const tabs = await host.executeJavaScript('window.browserShell.state()')
   const tab = tabs.tabs.find(entry => entry.kind === 'ordinary')
   await host.executeJavaScript(`window.browserShell.navigate({id:${JSON.stringify(tab.id)},action:"load",url:${JSON.stringify(url)}})`)
+  await waitFor(() => host.executeJavaScript(`document.getElementById("address").value === ${JSON.stringify(url)}`))
+  assert.equal(await host.executeJavaScript('document.getElementById("address").readOnly'), false)
   const ordinary = webContents.getAllWebContents().find(contents => contents.getURL() === url && contents.session === session.fromPartition('persist:ordinary-browser'))
   assert(ordinary)
   await waitFor(() => ordinary.executeJavaScript('document.documentElement.dataset.extensionTest === "已执行"'))
@@ -105,6 +110,7 @@ async function run () {
   results.push('停用关闭插件弹窗，刷新后内容脚本停止；启用后恢复执行')
   const managementTab = (await host.executeJavaScript('window.browserShell.state()')).tabs.find(entry => entry.kind === 'extensions')
   await host.executeJavaScript(`window.browserShell.select(${JSON.stringify(managementTab.id)})`)
+  await waitFor(() => host.executeJavaScript('document.getElementById("address").value === "qijie:extention-manage"'))
   await management.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
   const screenshot = report + '.png'
   const image = await management.capturePage()

@@ -68,8 +68,9 @@
     const tab = rawTabs.find(entry => entry.id === snapshot.activeId) || home
     if (tab.error && (changed || oldTab?.error !== tab.error)) showError(tab.error)
     address.readOnly = !snapshot.activeId || tab.kind === 'extensions'; address.setAttribute('aria-label', address.readOnly ? '当前页面地址（只读）' : '网页地址'); document.getElementById('readonly-label').hidden = !address.readOnly
-    if (!editing) address.value = tab.url === 'about:blank' && tab.kind === 'ordinary' ? '' : tab.url || ''
-    address.placeholder = '搜索或输入网址'; address.title = tab.url || ''
+    const displayAddress = tab.kind === 'extensions' ? 'qijie:extention-manage' : tab.url === 'about:blank' && tab.kind === 'ordinary' ? '' : tab.url || ''
+    if (!editing) address.value = displayAddress
+    address.placeholder = '搜索或输入网址'; address.title = displayAddress
     const reload = document.querySelector('[data-action="reload"]'); reload.setAttribute('aria-label', tab.loading ? '停止加载' : '刷新'); reload.title = tab.loading ? '停止加载' : '刷新'
     reload.innerHTML = tab.loading ? '<svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M20 9a8 8 0 1 0 0 6M20 3v6h-6"/></svg>'
     document.querySelector('.browser-chrome').classList.toggle('page-loading', Boolean(tab.loading))
