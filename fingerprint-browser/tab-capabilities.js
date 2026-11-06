@@ -36,6 +36,7 @@ class TabCapabilities {
     const url = event.senderFrame.url?.split('#', 1)[0]
     if (entry.kind === 'home' && url === entry.pinnedUrl && businessChannels.has(channel)) return entry
     if (entry.kind === 'shell' && url === entry.pinnedUrl && shellChannels.has(channel)) return entry
+    if (entry.kind === 'extensions' && url === entry.pinnedUrl && ['extensions:list', 'extensions:install', 'extensions:set-enabled', 'extensions:remove', 'extensions:open'].includes(channel)) return entry
     if (entry.kind === 'panel' && url === entry.pinnedUrl && channel.startsWith('x-grok:')) return entry
     if (entry.kind === 'managed' && businessChannels.has(channel) && !managementChannels.has(channel)) {
       let origin

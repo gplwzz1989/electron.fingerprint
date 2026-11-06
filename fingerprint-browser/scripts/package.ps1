@@ -175,7 +175,7 @@ try {
   foreach ($file in @('node-manifest.json', $mediaManifest.entry.file)) { Copy-Item -LiteralPath (Join-Path $MediaPlatformRuntimeRoot $file) -Destination $mediaDestination -Force }
   New-Item -ItemType Directory -Path $application -Force | Out-Null
   Get-ChildItem -LiteralPath $projectRoot -File -Filter '*.js' | Copy-Item -Destination $application -Force
-  foreach ($file in @('browser-shell.html', 'browser-shell.css', 'new-tab.html', 'new-tab.css', 'update-installer.ps1')) {
+  foreach ($file in @('browser-shell.html', 'browser-shell.css', 'new-tab.html', 'new-tab.css', 'extensions.html', 'extensions.css', 'update-installer.ps1')) {
     Copy-Item -LiteralPath (Join-Path $projectRoot $file) -Destination $application -Force
   }
   Copy-Item -LiteralPath (Join-Path $projectRoot 'package.json') -Destination $application -Force

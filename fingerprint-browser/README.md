@@ -111,6 +111,10 @@ pwsh -NoProfile -File scripts/package.ps1 -Environment prod -RuntimeRoot "已有
 
 真实第三方页面验证：使用运行时执行 `test/third-party-runtime.js` 并传入报告 JSON 的绝对路径；此测试不需要业务服务或 MySQL，只启动隔离的普通 HTTP 页面。
 
+## 插件管理
+
+右上角三个点菜单可进入“插件管理”，支持本地解压目录和 ZIP 安装、删除、启用及停用。安装格式、环境作用范围、扩展 API 限制和验收方法见 [插件支持与兼容范围](插件支持与兼容范围.md)。
+
 ## 公开接入协议
 
 网页使用 `window.desktopBridge` 与 `window.browserApi`。固定首页默认有完整能力；加号新建的网页没有桥接。系统创建页面的能力由固定首页配置，不能自行提权。本地 HTTP 接口仍只做令牌鉴权，不限制来源。

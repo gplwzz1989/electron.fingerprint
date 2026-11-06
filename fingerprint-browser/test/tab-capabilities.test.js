@@ -6,6 +6,22 @@ const { TabCapabilities } = require('../tab-capabilities')
 let id = 0
 function contents (url) { const value = new EventEmitter(); Object.assign(value, { id: ++id, mainFrame: { url }, isDestroyed: () => false }); return value }
 const caller = sender => ({ sender, senderFrame: sender.mainFrame })
+
+test('插件管理只向本地管理页主框架开放指定接口', () => {
+  const registry = new TabCapabilities()
+  const url = 'file:///client/extensions.html'
+  const page = contents(url)
+  registry.register(page, 'extensions', { pinnedUrl: url })
+  for (const channel of ['extensions:list', 'extensions:install', 'extensions:set-enabled', 'extensions:remove', 'extensions:open']) registry.assert(caller(page), channel)
+  assert.throws(() => registry.assert(caller(page), 'profiles:list'))
+  assert.throws(() => registry.assert(caller(page), 'window:action'))
+  assert.throws(() => registry.assert({ sender: page, senderFrame: { url } }, 'extensions:install'))
+  const website = contents(url)
+  registry.register(website, 'managed', { capabilities: ['*'], allowedOrigins: ['https://example.com'] })
+  assert.throws(() => registry.assert(caller(website), 'extensions:install'))
+  page.mainFrame.url = 'https://example.com/'
+  assert.throws(() => registry.assert(caller(page), 'extensions:install'))
+})
 test('固定首页绑定具体 WebContents 与页面，普通标签访问相同地址不提权', () => {
   const registry = new TabCapabilities(); const url = 'https://workspace.example/'
   const home = contents(url + '#accounts'); registry.register(home, 'home', { pinnedUrl: url })

@@ -20,6 +20,7 @@ const STEALTH_PRELOAD_PATH = path.join(__dirname, 'stealth-preload.js')
 
 const HEADER_HEIGHT = 75
 const NEW_TAB_URL = pathToFileURL(path.join(__dirname, 'new-tab.html')).href
+const EXTENSIONS_URL = pathToFileURL(path.join(__dirname, 'extensions.html')).href
 const DEFAULT_PROXY_TIMEOUT_MS = 10000
 const ALLOWED_PERMISSION_TYPES = new Set(['fullscreen', 'pointerLock', 'clipboard-sanitized-write'])
 
@@ -131,6 +132,7 @@ class TabBrowser {
     this.getWindow = options.getWindow || (() => null)
     this.capabilityRegistry = options.capabilityRegistry || null
     this.onSessionCreated = options.onSessionCreated || (() => {})
+    this.extensionManager = options.extensionManager || null
     this.preserveServerFingerprints = Boolean(options.preserveServerFingerprints)
     this.dashboardView = null
     this.onEnvironmentChanged = options.onEnvironmentChanged || (() => {})
@@ -444,6 +446,7 @@ class TabBrowser {
     this.onSessionCreated(tabSession)
     tabSession.setPermissionRequestHandler((_contents, permission, callback) => callback(isPermissionAllowed(permission)))
     tabSession.setPermissionCheckHandler((_contents, permission) => isPermissionAllowed(permission))
+    if (kind === 'ordinary' || options.authType) await this.extensionManager?.attachSession(tabSession)
     // 未绑定环境的账号授权同样属于第三方页面，不注入桌面桥接或私有契约参数。
     const view = new WebContentsView({ webPreferences: { session: tabSession, contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false, ...(kind === 'managed' && !options.authType ? { preload: path.join(__dirname, 'desktop-preload.js'), additionalArguments: bridgeArguments() } : options.ownerEnvironmentId ? { preload: STEALTH_PRELOAD_PATH } : {}) } })
     const contents = view.webContents
@@ -474,6 +477,30 @@ class TabBrowser {
     try { if (url === 'about:blank' && kind === 'ordinary') await contents.loadURL(NEW_TAB_URL); else await contents.loadURL(url) } catch { tab.error = '网页加载失败，请检查网址和网络后刷新。'; this.notify() }
     if (url === 'about:blank' && kind === 'ordinary') { this.window.webContents.focus(); this.window.webContents.send('shell:focus-address') }
     return { tabId: tab.id }
+  }
+
+  async openExtensions () {
+    await this.ensureWindow()
+    const current = this.tabs.get(this.activeId)
+    const targetSession = current && current.kind !== 'extensions' ? current.view.webContents.session : session.fromPartition('persist:ordinary-browser')
+    const existing = [...this.tabs.values()].find(tab => tab.kind === 'extensions')
+    if (existing) {
+      if (current?.kind !== 'extensions') existing.extensionTargetSession = targetSession
+      this.select(existing.id)
+      return
+    }
+    const view = new WebContentsView({ webPreferences: { session: session.fromPartition('extension-manager'), preload: path.join(__dirname, 'extensions-preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true } })
+    const contents = view.webContents
+    const tab = { id: randomUUID(), kind: 'extensions', title: '插件管理', url: EXTENSIONS_URL, view, extensionTargetSession: targetSession, showSaveButton: false, loading: false, error: '' }
+    this.tabs.set(tab.id, tab)
+    this.capabilityRegistry?.register(contents, 'extensions', { pinnedUrl: EXTENSIONS_URL })
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    contents.on('will-navigate', (event, url) => { if (url !== EXTENSIONS_URL) event.preventDefault() })
+    contents.on('will-redirect', event => event.preventDefault())
+    contents.on('render-process-gone', () => { tab.error = '插件管理页面已退出，请刷新后重试。'; this.notify() })
+    this.bindShortcuts(contents)
+    this.select(tab.id)
+    try { await contents.loadURL(EXTENSIONS_URL) } catch { tab.error = '插件管理页面加载失败，请刷新后重试。'; this.notify() }
   }
 
   async createManaged (payload) {
@@ -592,6 +619,7 @@ class TabBrowser {
           `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome || '138.0.0.0'} Safari/537.36`
         if (typeof tabSession.setUserAgent === 'function') tabSession.setUserAgent(targetUA)
       }
+    await this.extensionManager?.attachSession(tabSession)
     const view = new WebContentsView({ webPreferences: {
       // 当前 Testing 内核需要显式初始化为显示状态，否则原生视图没有可截图的绘制表面。
       show: true,
@@ -710,7 +738,10 @@ class TabBrowser {
     }
     return { tabId, warning }
     } catch (error) {
-      if (!this.tabs.has(tabId)) proxyBridge?.close()
+      if (!this.tabs.has(tabId)) {
+        await this.extensionManager?.detachSession(tabSession)
+        proxyBridge?.close()
+      }
       throw error
     }
   }
@@ -755,6 +786,10 @@ class TabBrowser {
       }
       const environmentId = tab.environmentId || tab.ownerEnvironmentId
       const remainingTabIds = environmentId ? this.tabIdsForEnvironment(environmentId).filter(tabId => tabId !== id) : []
+      if (contents && !contents.isDestroyed() && (environmentId || tab.kind === 'managed')) {
+        const hasSessionTab = [...this.tabs.values()].some(other => other.id !== id && other.view.webContents.session === contents.session)
+        if (!hasSessionTab) await this.extensionManager?.detachSession(contents.session)
+      }
       if (environmentId) await this.environmentRepository.update(environmentId, {
         status: remainingTabIds.length > 0 ? 'open' : 'closed',
         lastUrl: contents && !contents.isDestroyed() ? contents.getURL() || tab.url : tab.url
@@ -839,6 +874,7 @@ class TabBrowser {
     }
     const tab = this.getTab(payload.id)
     const contents = tab.view.webContents
+    if (tab.kind === 'extensions' && payload.action === 'load') throw new ProfileValidationError('请新建标签页后访问网站。')
     switch (payload.action) {
       case 'load':
         let url

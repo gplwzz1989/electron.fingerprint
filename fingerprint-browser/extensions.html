@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>插件管理</title>
+  <link rel="stylesheet" href="extensions.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div class="heading"><div class="eyebrow">浏览器设置 / 扩展能力</div><h1>插件管理<span id="count">0</span></h1><p>为浏览器添加工具，让每个工作环境更顺手。</p></div>
+      <div class="install-actions"><button id="install-directory" class="primary">＋ 安装插件目录</button><button id="install-zip">导入 ZIP</button></div>
+    </header>
+    <aside class="notice"><span class="notice-mark" aria-hidden="true">i</span><div><strong>按环境隔离运行</strong><p>已启用插件应用于普通标签和各指纹环境，插件数据独立保存。安装或切换状态后，刷新已打开的网页以应用内容脚本变化。</p><p>支持本地插件目录和 ZIP。兼容性取决于插件使用的扩展接口，部分 Chrome 插件可能无法完整运行。</p></div></aside>
+    <div class="list-heading"><h2>已安装插件</h2><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="搜索插件名称" aria-label="搜索插件名称"></label><button id="refresh" class="quiet">刷新状态</button></div>
+    <p id="feedback" role="status" aria-live="polite" hidden></p>
+    <section id="list" aria-label="已安装插件列表" aria-busy="true"></section>
+    <section id="empty" hidden><div class="empty-icon" aria-hidden="true">＋</div><h2>添加你的第一个插件</h2><p>选择包含 manifest.json 的插件目录，或导入插件 ZIP 压缩包。</p><button id="empty-install" class="primary">安装插件目录</button></section>
+    <footer>插件仅在本机运行与保存。请核对权限，并选择可信来源。</footer>
+  </main>
+  <dialog id="remove-dialog" aria-labelledby="remove-title"><form method="dialog"><h2 id="remove-title">删除插件</h2><p id="remove-description"></p><p class="muted">客户端保存的安装文件将移入回收站，原始导入文件保留。</p><div class="dialog-actions"><button value="cancel">取消</button><button id="confirm-remove" value="confirm" class="danger">删除插件</button></div></form></dialog>
+  <script src="extensions.js"></script>
+</body>
+</html>

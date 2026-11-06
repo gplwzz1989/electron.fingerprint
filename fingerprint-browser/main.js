@@ -1,7 +1,7 @@
 const path = require('node:path')
 const fs = require('node:fs/promises')
 const { randomUUID } = require('node:crypto')
-const { app, BrowserWindow, WebContentsView, Menu, dialog, ipcMain, shell, safeStorage, screen, webContents } = require('electron/main')
+const { app, BrowserWindow, WebContentsView, Menu, dialog, ipcMain, shell, safeStorage, screen, webContents, session } = require('electron/main')
 const { pathToFileURL } = require('node:url')
 const { TabCapabilities } = require('./tab-capabilities')
 const { bridgeArguments } = require('./client-api-contract')
@@ -22,6 +22,9 @@ let platformRuntime
 const { MediaPublishHost, MediaClientError } = require('./media-publish-host')
 let mediaPublishHost
 const { TabBrowser } = require('./browser-tabs')
+const { ExtensionManager } = require('./extension-manager')
+let extensionManager
+const extensionWindows = new Set()
 const { TaskRepository } = require('./task-repository')
 const { TaskGateway } = require('./task-gateway')
 let taskRepository
@@ -424,6 +427,50 @@ function registerIpc () {
     if (quitting) throw new ProfileValidationError('应用正在退出，请稍后重新打开。')
     capabilityRegistry.assert(event, channels.get(event))
   }
+  const notifyExtensions = () => {
+    for (const tab of tabBrowser.tabs.values()) {
+      if (tab.kind === 'extensions' && !tab.view.webContents.isDestroyed()) tab.view.webContents.send('extensions:changed')
+    }
+  }
+  handle('extensions:list', async () => {
+    await extensionManager.pending
+    return { ok: true, extensions: extensionManager.list() }
+  })
+  handle('extensions:install', async (_event, kind) => {
+    if (!['directory', 'zip'].includes(kind)) throw new ProfileValidationError('请选择插件目录或 ZIP 文件。')
+    const selected = await dialog.showOpenDialog(dashboardWindow, { title: kind === 'directory' ? '选择包含 manifest.json 的插件目录' : '选择插件 ZIP 文件', properties: kind === 'directory' ? ['openDirectory'] : ['openFile'], ...(kind === 'zip' ? { filters: [{ name: '插件 ZIP 压缩包', extensions: ['zip'] }] } : {}) })
+    if (selected.canceled || !selected.filePaths.length) return { ok: true, canceled: true }
+    try {
+      const result = await extensionManager.install(selected.filePaths[0], async record => {
+        const confirmation = await dialog.showMessageBox(dashboardWindow, { type: 'question', title: '安装插件', message: `安装“${record.name}”？`, detail: `版本 ${record.version}\n\n请求权限\n${record.permissions.join('\n') || '未声明额外权限'}\n\n已启用插件会应用于普通标签和各指纹环境，请仅安装可信来源的插件。`, buttons: ['取消', '安装'], defaultId: 0, cancelId: 0, noLink: true })
+        return confirmation.response === 1
+      })
+      return { ok: true, ...result, extensions: extensionManager.list() }
+    } finally { notifyExtensions() }
+  })
+  handle('extensions:set-enabled', async (_event, input) => {
+    try { await extensionManager.setEnabled(input?.id, input?.enabled); return { ok: true, extensions: extensionManager.list() } } finally { notifyExtensions() }
+  })
+  handle('extensions:remove', async (_event, id) => {
+    try { await extensionManager.remove(id); return { ok: true, extensions: extensionManager.list() } } finally { notifyExtensions() }
+  })
+  handle('extensions:open', async (event, input) => {
+    const tab = [...tabBrowser.tabs.values()].find(item => item.kind === 'extensions' && item.view.webContents === event.sender)
+    if (!tab || !['popup', 'options'].includes(input?.type)) throw new ProfileValidationError('插件页面参数无效。')
+    const profileSession = tab.extensionTargetSession
+    const url = extensionManager.pageUrl(profileSession, input.id, input.type)
+    const hostname = new URL(url).hostname
+    const window = new BrowserWindow({ width: input.type === 'options' ? 920 : 440, height: input.type === 'options' ? 700 : 600, parent: dashboardWindow, autoHideMenuBar: true, title: '插件页面', webPreferences: { session: profileSession, contextIsolation: true, nodeIntegration: false, sandbox: true } })
+    const entry = { window, profileSession, id: input.id }
+    extensionWindows.add(entry)
+    window.on('closed', () => extensionWindows.delete(entry))
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    const guard = (event, destination) => { const next = new URL(destination); if (next.protocol !== 'chrome-extension:' || next.hostname !== hostname) event.preventDefault() }
+    window.webContents.on('will-navigate', guard)
+    window.webContents.on('will-redirect', guard)
+    try { await window.loadURL(url) } catch { window.destroy(); throw new ProfileValidationError('插件页面打开失败，请检查插件文件和兼容性。') }
+    return { ok: true }
+  })
   for (const [action, method] of Object.entries({ capabilities: 'capabilities', submit: 'submit', options: 'query', read: 'read', cancel: 'cancel', resume: 'resume' })) {
     handle('media-publish:' + action, async (event, input) => {
       if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以调用发布功能。')
@@ -997,6 +1044,7 @@ function registerIpc () {
       Menu.buildFromTemplate([
         { label: '新建标签页', click: () => { void tabBrowser.openOrdinary() } },
         { label: '返回首页', click: () => tabBrowser.selectDashboard() },
+        { label: '插件管理', click: () => { void tabBrowser.openExtensions().catch(() => dialog.showMessageBox(dashboardWindow, { type: 'error', message: '插件管理页面暂时无法打开，请重试。' })) } },
         { label: '检查客户端更新', click: () => { void clientUpdater.check().then(state => dialog.showMessageBox(dashboardWindow, { type: state.status === 'error' ? 'error' : 'info', title: '客户端更新', message: state.message, detail: `当前版本：${state.currentVersion}${state.version ? `，更新版本：${state.version}` : ''}` })) } },
         { label: '安装已下载更新', enabled: clientUpdater?.state.status === 'ready', click: () => { void installClientUpdate() } },
         { type: 'separator' },
@@ -1986,7 +2034,19 @@ async function start () {
     await environmentRepository.load()
     groupRepository = new GroupRepository(app.getPath('userData'))
     await groupRepository.load(environmentRepository.list())
+    extensionManager = new ExtensionManager(path.join(app.getPath('userData'), 'extensions'), target => shell.trashItem(target))
+    await extensionManager.initialize()
+    extensionManager.onUnload = (profileSession, id) => {
+      for (const entry of extensionWindows) {
+        if (entry.profileSession === profileSession && entry.id === id && !entry.window.isDestroyed()) entry.window.destroy()
+      }
+    }
+    const ordinarySession = session.fromPartition('persist:ordinary-browser')
+    ordinarySession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+    ordinarySession.setPermissionCheckHandler(() => false)
+    await extensionManager.attachSession(ordinarySession)
     tabBrowser = new TabBrowser(app.getPath('userData'), environmentRepository, {
+      extensionManager,
       getWindow: () => dashboardWindow,
       capabilityRegistry,
       onSessionCreated: profileSession => automationServer?.attachSession(profileSession, capabilityRegistry),
@@ -2111,6 +2171,7 @@ app.on('before-quit', event => {
   taskRepository?.destroy()
   void (async () => {
     await startup
+    await extensionManager?.pending
     if (xGrokAutomation) {
       for (const platform of xGrokAutomation.platforms.values()) {
         for (const envId of [...platform.tasks.keys()]) {

@@ -8,7 +8,7 @@ $payload = Join-Path $output $name
 New-Item -ItemType Directory -Path $payload -Force | Out-Null
 # 只导出本项目白名单，不读取相邻项目、用户数据、环境密钥或运行时缓存。
 $rootFiles = @('package.json','package-lock.json','build-config.example.json','.env.example','.gitignore','LICENSE')
-$files = @(Get-ChildItem -LiteralPath $projectRoot -File | Where-Object { $_.Extension -in @('.js','.md') -or $_.Name -in $rootFiles -or $_.Name -in @('browser-shell.html','browser-shell.css','new-tab.html','new-tab.css','update-installer.ps1') })
+$files = @(Get-ChildItem -LiteralPath $projectRoot -File | Where-Object { $_.Extension -in @('.js','.md') -or $_.Name -in $rootFiles -or $_.Name -in @('browser-shell.html','browser-shell.css','new-tab.html','new-tab.css','extensions.html','extensions.css','update-installer.ps1') })
 foreach ($file in $files) { Copy-Item -LiteralPath $file.FullName -Destination $payload }
 foreach ($directory in @('src','public','docs','deploy','scripts','test','assets','platform-automation','renderer','profiles','media-hub','creator-hub')) {
   $source = Join-Path $projectRoot $directory

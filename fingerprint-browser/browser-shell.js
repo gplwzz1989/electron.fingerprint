@@ -67,7 +67,7 @@
     updateLayout()
     const tab = rawTabs.find(entry => entry.id === snapshot.activeId) || home
     if (tab.error && (changed || oldTab?.error !== tab.error)) showError(tab.error)
-    address.readOnly = !snapshot.activeId; address.setAttribute('aria-label', address.readOnly ? '固定首页地址（只读）' : '网页地址'); document.getElementById('readonly-label').hidden = !address.readOnly
+    address.readOnly = !snapshot.activeId || tab.kind === 'extensions'; address.setAttribute('aria-label', address.readOnly ? '当前页面地址（只读）' : '网页地址'); document.getElementById('readonly-label').hidden = !address.readOnly
     if (!editing) address.value = tab.url === 'about:blank' && tab.kind === 'ordinary' ? '' : tab.url || ''
     address.placeholder = '搜索或输入网址'; address.title = tab.url || ''
     const reload = document.querySelector('[data-action="reload"]'); reload.setAttribute('aria-label', tab.loading ? '停止加载' : '刷新'); reload.title = tab.loading ? '停止加载' : '刷新'
