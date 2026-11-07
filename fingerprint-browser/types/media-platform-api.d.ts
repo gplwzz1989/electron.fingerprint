@@ -1,7 +1,7 @@
 // media-platform-api/1 公共类型发布物，随能力协议版本同步。
 // 独立 Node 发布核心的公共数据契约；业务标识和客户端引用由接入层管理。
 
-export type PlatformKey = 'douyin' | 'shipinhao' | 'kuaishou' | 'xiaohongshu' | 'weibo' | 'wechat';
+export type PlatformKey = 'douyin' | 'shipinhao' | 'kuaishou' | 'xiaohongshu' | 'weibo' | 'wechat' | 'bilibili';
 export type ContentType = 'dynamic' | 'article' | 'video';
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };
@@ -63,7 +63,7 @@ export interface DynamicContent {
   music?: OptionRef;
   location?: OptionRef;
 }
-export interface PublishTaskV1 {
+export interface DynamicPublishTaskV1 {
   protocol: 'media-publish/1';
   taskId: string;
   idempotencyKey?: string;
@@ -79,6 +79,28 @@ export interface PublishTaskV1 {
   requires?: string[];
   metadata?: JsonObject;
 }
+
+export interface VideoInput extends Omit<ImageInput, 'width' | 'height'> {
+  width?: number;
+  height?: number;
+  durationMs?: number;
+}
+export interface VideoContent {
+  title?: string;
+  text: string;
+  video: VideoInput;
+  covers: { primary: ImageInput; horizontal?: ImageInput };
+  tags?: string[];
+  topics?: OptionRef[];
+  music?: OptionRef;
+  location?: OptionRef;
+}
+export interface VideoPublishTaskV1 extends Omit<DynamicPublishTaskV1, 'platformKey' | 'contentType' | 'content'> {
+  platformKey: Exclude<PlatformKey, 'wechat'>;
+  contentType: 'video';
+  content: VideoContent;
+}
+export type PublishTaskV1 = DynamicPublishTaskV1 | VideoPublishTaskV1;
 
 export interface MediaError {
   code: string;
@@ -98,6 +120,7 @@ export interface PublishReceipt {
   url?: string;
   auditStatus: 'unknown' | 'pending' | 'approved' | 'rejected';
   platformCode?: string;
+  processingStatus?: 'unknown' | 'pending' | 'ready' | 'failed';
 }
 export interface PublishChallenge {
   challengeId: string;
@@ -116,6 +139,14 @@ export interface TaskSnapshot {
   state: ExecutionState;
   stage: 'validate' | 'prepare' | 'upload' | 'submit' | 'verify' | 'cleanup';
   progress?: number;
+  mediaProgress?: {
+    mediaId: string;
+    phase: 'download' | 'upload' | 'processing';
+    completedBytes?: number;
+    totalBytes?: number;
+    completedParts?: number;
+    totalParts?: number;
+  };
   message: string;
   receipt?: PublishReceipt;
   error?: MediaError;
@@ -208,4 +239,15 @@ export interface MediaExecutionConfig {
   executionTimeoutMs: number;
   queryTimeoutMs: number;
   userInteractionTimeoutMs: number;
+  videoExecutionTimeoutMs?: number;
+  media?: {
+    uploadConcurrency?: number;
+    perTaskUploadConcurrency?: number;
+    downloadConcurrency?: number;
+    maxBufferBytes?: number;
+    maxSpoolBytes?: number;
+    downloadTimeoutMs?: number;
+    uploadTimeoutMs?: number;
+    processingTimeoutMs?: number;
+  };
 }

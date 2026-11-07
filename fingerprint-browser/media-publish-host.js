@@ -69,7 +69,7 @@ class MediaPublishHost {
   async capabilities(input                                                        )                   {
     const result = await this.core().call({ operation: 'getCapabilities', payload: input })
     if (!result.ok) return this.reply(result)
-    return { ok: true, data: { ...result.data, clientId: this.state?.clientId, runtime: this.runtime?.current, update: this.packages?.state } }
+    return { ok: true, data: { ...result.data, clientId: this.state?.clientId, clientCapabilities: ['media-publish-video-input-v1'], runtime: this.runtime?.current, update: this.packages?.state } }
   }
 
   async submit(input             )                   {
@@ -142,11 +142,19 @@ class MediaPublishHost {
   }
 
           validateSources(task               )       {
-    if (!Array.isArray(task.content?.images)) throw new MediaClientError('INVALID_ARGUMENT', '发布任务图片格式无效。')
-    for (const image of task.content.images) {
+    let assets                            ;
+    if (task.contentType === 'dynamic') {
+      if (!Array.isArray(task.content?.images)) throw new MediaClientError('INVALID_ARGUMENT', '发布任务图片格式无效。')
+      assets = task.content.images
+    } else if (task.contentType === 'video') {
+      if (!task.content?.video || !task.content.covers?.primary) throw new MediaClientError('INVALID_ARGUMENT', '发布任务缺少视频或主封面。')
+      assets = [task.content.video, task.content.covers.primary, ...(task.content.covers.horizontal ? [task.content.covers.horizontal] : [])]
+    } else throw new MediaClientError('CONTENT_TYPE_UNSUPPORTED', '当前客户端暂不支持此发布类型。')
+    for (const asset of assets) {
+      const source = asset?.source                                                                    ;
       let url     
-      try { url = new URL(image.source.kind === 'url' ? image.source.url : '') } catch { throw new MediaClientError('ASSET_INVALID', '请使用服务端提供的已授权素材地址。') }
-      if (url.origin !== new URL(this.input.homeUrl).origin || url.username || url.password || ('headers' in image.source && image.source.headers !== undefined)) throw new MediaClientError('ASSET_INVALID', '素材来源未获当前工作空间授权。')
+      try { url = new URL(source?.kind === 'url' && typeof source.url === 'string' ? source.url : '') } catch { throw new MediaClientError('ASSET_INVALID', '请使用服务端提供的已授权素材地址。') }
+      if (url.origin !== new URL(this.input.homeUrl).origin || url.username || url.password || source?.headers !== undefined) throw new MediaClientError('ASSET_INVALID', '素材来源未获当前工作空间授权。')
     }
   }
 
@@ -197,10 +205,12 @@ class MediaPublishHost {
       eventId: event.eventId, jobId: event.jobId, sequence: event.sequence, occurredAt: event.occurredAt,
       snapshot: {
         taskId: value.taskId, jobId: value.jobId, state: value.state, stage: value.stage, progress: value.progress,
+        ...(value.mediaProgress ? { mediaProgress: { mediaId: value.mediaProgress.mediaId, phase: value.mediaProgress.phase, completedBytes: value.mediaProgress.completedBytes, totalBytes: value.mediaProgress.totalBytes, completedParts: value.mediaProgress.completedParts, totalParts: value.mediaProgress.totalParts } } : {}),
         message: value.message, sequence: value.sequence, updatedAt: value.updatedAt,
         runtime: { apiVersion: value.runtime.apiVersion, packageVersion: value.runtime.packageVersion },
         receipt: receipt ? {
           submission: receipt.submission, auditStatus: receipt.auditStatus, contentId: receipt.contentId, url: receipt.url, completion: receipt.completion, platformCode: receipt.platformCode,
+          ...(receipt.processingStatus ? { processingStatus: receipt.processingStatus } : {}),
           references: receipt.references?.map(item => ({ kind: item.kind, id: item.id, idType: item.idType })), warnings: receipt.warnings?.map(item => ({ code: item.code, message: item.message, field: item.field }))
         } : undefined,
         error: error ? { code: error.code, message: error.message, retryable: error.retryable, details: error.details ? { field: error.details.field, capability: error.details.capability } : undefined } : undefined,

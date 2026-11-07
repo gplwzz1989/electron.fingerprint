@@ -53,3 +53,7 @@ ts-gen
 patches/mtime-cache.json
 
 spec/fixtures/logo.png
+
+# 本机视频发布联调的生成入口、会话缓存与验收原始记录。
+/.build/
+/data/video-dev-acceptance/

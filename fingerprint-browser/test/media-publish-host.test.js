@@ -1,6 +1,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { MediaPublishHost } = require('../media-publish-host')
+const { MediaNodeRuntime } = require('../media-publish-runtime')
 
 test('服务端已组装但尚未交给包的任务返回待提交，跨来源任务仍拒绝读取', async () => {
   const host = new MediaPublishHost({ homeUrl: 'https://workspace.example/', getHome: () => null })
@@ -9,4 +10,43 @@ test('服务端已组装但尚未交给包的任务返回待提交，跨来源�
   // 仅测试归属登记，不启动 Node 进程或发起任何网络请求。
   host.owners.set('foreign-task', { source: 'https://foreign.example/', dispatchId: 'test-dispatch', taskId: 'foreign-task' })
   await assert.rejects(host.read({ taskIds: ['foreign-task'] }), error => error.code === 'PERMISSION_DENIED')
+})
+
+test('视频与封面来源逐项校验，网页不能通过新分支读取本机文件或外部素材', async () => {
+  const host = new MediaPublishHost({ homeUrl: 'https://workspace.example/', getHome: () => null })
+  const calls = []
+  // 只验证受控输入与转发，不启动平台执行，不使用真实账号。
+  host.runtime = { call: async input => { calls.push(input); return { ok: true, data: { accepted: [], rejected: [] } } } }
+  host.persist = async () => {}
+  const source = path => ({ source: { kind: 'url', url: 'https://workspace.example/' + path } })
+  const command = { protocol: 'client-media/1', requestId: 'test-video-request', items: [{ dispatchId: 'test-video-dispatch', task: { taskId: 'test-video-task', contentType: 'video', content: { video: source('video'), covers: { primary: source('cover') } } } }] }
+  assert.equal((await host.submit(command)).ok, true)
+  assert.equal(calls.length, 1)
+  const foreign = structuredClone(command)
+  foreign.items[0].task.content.covers.primary.source.url = 'https://foreign.example/cover'
+  await assert.rejects(host.submit(foreign), error => error.code === 'ASSET_INVALID')
+  const local = structuredClone(command)
+  local.items[0].task.content.video.source = { kind: 'file', path: 'C:/private-file.mp4' }
+  await assert.rejects(host.submit(local), error => error.code === 'ASSET_INVALID')
+  assert.equal(calls.length, 1)
+})
+
+test('功能包初始化失败退出后，能够切换到已校验的有效版本', { skip: !process.env.MEDIA_NODE_TEST_RELEASE }, async () => {
+  const fs = require('node:fs/promises'), path = require('node:path'), os = require('node:os')
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'media-runtime-recovery-'))
+  const release = process.env.MEDIA_NODE_TEST_RELEASE
+  const manifest = JSON.parse(await fs.readFile(path.join(release, 'node-manifest.json'), 'utf8'))
+  const runtime = new MediaNodeRuntime({ stateDirectory: path.join(directory, 'state'), encryptionKey: new Uint8Array(32).fill(21), onEvent: async () => {} })
+  let timer
+  try {
+    await assert.rejects(runtime.useRelease({ directory: release, manifest: { ...manifest, version: '0.0.0' } }))
+    await new Promise(resolve => setTimeout(resolve, 150))
+    assert.ok(runtime.child.signalCode)
+    await Promise.race([runtime.useRelease({ directory: release, manifest }), new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('有效版本切换未完成。')), 5000) })])
+    assert.equal(runtime.current.version, manifest.version)
+    assert.equal((await runtime.call({ operation: 'getCapabilities', payload: { contentType: 'video' } })).ok, true)
+  } finally {
+    clearTimeout(timer); await runtime.dispose({ mode: 'cancel' })
+    const recycle = path.join(os.tmpdir(), '媒体测试回收站'); await fs.mkdir(recycle, { recursive: true }); await fs.rename(directory, path.join(recycle, path.basename(directory)))
+  }
 })

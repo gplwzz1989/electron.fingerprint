@@ -85,7 +85,7 @@ class MediaNodeRuntime {
     const operation = (async () => {
       if (this.available) await this.rpc({ operation: 'dispose', payload: { mode: 'drain' }, timeoutMs: 30000 })
       const old = this.child
-      if (old && old.exitCode === null) {
+      if (old && old.exitCode === null && old.signalCode === null) {
         await new Promise      (resolve => {
           old.once('exit', () => resolve())
           if (!old.connected) old.kill()
@@ -141,6 +141,7 @@ class MediaNodeRuntime {
     return new Promise((resolve, reject) => {
       const id = crypto.randomUUID()
       const timer = setTimeout(() => {
+        this.pending.delete(id)
         reject(new Error('发布执行进程响应超时，请先核对任务状态。'))
       }, input.timeoutMs ?? 60000)
       this.pending.set(id, { resolve, reject, timer })
