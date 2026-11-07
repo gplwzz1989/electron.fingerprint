@@ -6,24 +6,30 @@ const vm = require('node:vm')
 const { EventEmitter } = require('node:events')
 const { ProfileValidationError } = require('../profile-store')
 
-function fixture (currentIdentity = '123456') {
+function fixture (currentIdentity = '123456', platformKey = 'wechat') {
   const messages = []
-  const tab = { id: 'test-tab', authType: 'platform', authConfig: { accountId: 'test-account', platformKey: 'wechat', expectedUserId: '123456', detectedIdentity: { platformUserId: '123456', name: '旧资料', avatar: '' } } }
+  let queries = 0
+  const bilibili = platformKey === 'bilibili'
+  const origin = bilibili ? 'https://member.bilibili.com' : 'https://mp.weixin.qq.com'
+  const tab = { id: 'test-tab', authType: 'platform', authConfig: { accountId: 'test-account', platformKey, expectedUserId: '123456', detectedIdentity: { platformUserId: '123456', name: '旧资料', avatar: '' } } }
   const contents = {
-    isDestroyed: () => false, getURL: () => 'https://mp.weixin.qq.com/cgi-bin/home?token=654321',
-    session: { cookies: { flushStore: async () => {}, get: async () => [{ name: 'session', value: 'test-only', domain: '.weixin.qq.com' }, { name: 'other', value: 'excluded', domain: 'other.test' }] } },
+    isDestroyed: () => false, getURL: () => origin + (bilibili ? '/platform/home' : '/cgi-bin/home?token=654321'),
+    session: { cookies: { flushStore: async () => {}, get: async () => [{ name: 'session', value: 'test-only', domain: bilibili ? '.bilibili.com' : '.weixin.qq.com' }, { name: 'other', value: 'excluded', domain: 'other.test' }] } },
     executeJavaScript: async source => source.includes('const response = await fetch') ? { status: 200, url: 'https://mp.weixin.qq.com/cgi-bin/home?token=654321', body: '隔离测试官方响应' } : { 'https://other.test': { key: 'excluded' } }
   }
   tab.view = { webContents: contents }
   const sandbox = {
     URL, ProfileValidationError, path, process, sessionObserver: null,
     tabBrowser: { getTab: () => tab, notify () {} },
-    platformRuntime: { load: async () => ({ runtime: { catalog: [{ key: 'wechat', origins: ['https://mp.weixin.qq.com'], storageKeys: [], documentPaths: ['/cgi-bin/home'], identityRequest: '/cgi-bin/loginpage?url=%2Fcgi-bin%2Fhome' }] }, rpa: { identity: () => currentIdentity ? { platformUserId: currentIdentity, name: '最新资料', avatar: '' } : null } }) },
+    platformRuntime: {
+      load: async () => ({ runtime: { catalog: [{ key: platformKey, origins: [origin], storageKeys: [], ...(bilibili ? { accountInfo: true } : { documentPaths: ['/cgi-bin/home'], identityRequest: '/cgi-bin/loginpage?url=%2Fcgi-bin%2Fhome' }) }] }, rpa: { identity: () => currentIdentity ? { platformUserId: currentIdentity, name: '最新资料', avatar: '' } : null } }),
+      getAccountInfo: async input => { queries++; assert.equal(input.platformKey, 'bilibili'); assert.equal(input.contents, contents); return currentIdentity ? { ok: true, identity: { platformUserId: currentIdentity, name: '最新哔哩资料', avatar: '' } } : { ok: false, error: '哔哩哔哩登录已失效，请重新授权。' } }
+    },
     dashboardView: { webContents: { isDestroyed: () => false, send: (channel, payload) => messages.push({ channel, payload }) } }, dashboardWindow: null
   }
   const source = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8')
   vm.runInNewContext(source.slice(source.indexOf('  async function saveTabAuth ('), source.indexOf("  handle('tabs:save-auth',")), sandbox)
-  return { save: sandbox.saveTabAuth, messages, tab, contents }
+  return { save: sandbox.saveTabAuth, messages, tab, contents, queries: () => queries }
 }
 
 test('已有账号保存前重新核验身份，筛选来源并返回最新资料', async () => {
@@ -49,6 +55,23 @@ test('切换账号、登录失效及离开平台时，不能沿用旧身份推�
   const state = fixture(); state.contents.getURL = () => 'https://other.test/'
   await assert.rejects(state.save('test-tab', true), /返回账号所属平台/)
   assert.equal(state.messages.length, 0)
+})
+
+test('哔哩账号保存使用能力包重新核验，失效或切换 UID 时拒绝沿用缓存身份', async () => {
+  const state = fixture('123456', 'bilibili')
+  const result = await state.save('test-tab', true)
+  assert.equal(state.queries(), 1)
+  assert.equal(result.data.platformKey, 'bilibili')
+  assert.equal(result.data.identity.name, '最新哔哩资料')
+  assert.equal(result.data.cookies.length, 1)
+  assert.equal(result.data.cookies[0].domain, '.bilibili.com')
+  assert.equal(state.messages.length, 1)
+  for (const id of ['654321', '']) {
+    const rejected = fixture(id, 'bilibili')
+    await assert.rejects(rejected.save('test-tab', true), /账号不一致|登录信息保存未完成/)
+    assert.equal(rejected.queries(), 1)
+    assert.equal(rejected.messages.length, 0)
+  }
 })
 
 test('未绑定环境的第三方账号标签不携带私有契约或桌面桥接', async () => {

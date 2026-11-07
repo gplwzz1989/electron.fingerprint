@@ -184,6 +184,38 @@ test('未绑定环境的账号打开：解封后指纹为 disabled，启动原�
   assert.equal(launchedEnv.fingerprint.enabled, false, '启动环境的指纹必须未启用（原生）')
 })
 
+test('哔哩账号打开使用动态能力入口、恢复共享 Cookie 并绑定原 UID 更新观察', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'bilibili-account-launch-'))
+  const repository = new EnvironmentRepository(directory); await repository.load()
+  const origins = ['https://member.bilibili.com', 'https://passport.bilibili.com', 'https://api.bilibili.com', 'https://www.bilibili.com']
+  const definition = { key: 'bilibili', url: 'https://member.bilibili.com/platform/home', origins }
+  const profile = { id: 'test-bilibili-account', name: '哔哩哔哩-隔离测试', url: 'https://www.bilibili.com/', platformKey: 'bilibili', platformUserId: '123456', fingerprint: null, session: { format: 'desktop-session-v1', version: 2, origins: [], cookies: [{ name: 'SESSDATA', value: 'test-only', domain: '.bilibili.com', path: '/', secure: true, httpOnly: true }], storage: {} } }
+  let opened; let observed; let handler
+  const sandbox = {
+    require, fs, path, URL, randomUUID: crypto.randomUUID, createProfileRecord, ProfileValidationError,
+    validateSessionSnapshot: require('../session-restore').validateSessionSnapshot,
+    assertTrusted () {}, assertFingerprintSave () {}, fingerprintRuntime: {},
+    encryptedLaunchRequests: { consume: () => ({ profile: structuredClone(profile), reference: { origin: 'http://127.0.0.1:8088', scope: 'test-workspace', resourceId: profile.id } }) },
+    environmentRepository: repository, platformRuntime: { load: async () => ({ runtime: { catalog: [definition] } }) },
+    capabilityRegistry: { normalize: input => input }, handle: (_channel, callback) => { handler = callback },
+    attachAccountSessionObserver: (tabId, config) => { observed = { tabId, config } },
+    tabBrowser: { openEnvironment: async (environment, policy, session) => { opened = { environment, policy, session }; return { tabId: 'test-bilibili-tab' } }, isOpen: () => false, tabIdsForEnvironment: () => [] }
+  }
+  const source = await fs.readFile(path.join(__dirname, '../main.js'), 'utf8')
+  const start = source.indexOf('  async function executeLaunchEncrypted (')
+  vm.runInNewContext(source.slice(start, source.indexOf("  handle('window:action',", start)), sandbox)
+  const result = await handler({ sender: {} }, { capabilities: [], allowedOrigins: origins })
+  assert.equal(result.ok, true, result.error)
+  assert.equal(opened.environment.creationUrl, definition.url)
+  assert.equal(opened.policy.authType, 'platform')
+  assert.equal(opened.policy.authConfig.accountId, profile.id)
+  assert.equal(opened.session.cookies[0].domain, '.bilibili.com')
+  assert.equal(opened.session.cookies[0].httpOnly, true)
+  assert.equal(observed.tabId, 'test-bilibili-tab')
+  assert.equal(observed.config.expectedUserId, '123456')
+  assert.equal(observed.config.platformKey, 'bilibili')
+})
+
 test('Cookie 加解密端到端保留：无环境/无指纹（fingerprint为null）账号的加密信封可正常解密', () => {
   const { createLaunchRequest } = require('../fingerprint-envelope')
   const { sealLaunch } = require('./protocol-provider')
