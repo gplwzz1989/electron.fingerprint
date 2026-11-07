@@ -133,6 +133,7 @@ class TabBrowser {
     this.capabilityRegistry = options.capabilityRegistry || null
     this.onSessionCreated = options.onSessionCreated || (() => {})
     this.extensionManager = options.extensionManager || null
+    this.onActiveTabChanged = options.onActiveTabChanged || (() => {})
     this.preserveServerFingerprints = Boolean(options.preserveServerFingerprints)
     this.dashboardView = null
     this.onEnvironmentChanged = options.onEnvironmentChanged || (() => {})
@@ -356,6 +357,7 @@ class TabBrowser {
   }
 
   selectDashboard () {
+    this.onActiveTabChanged()
     this.activeId = null
     this.layout()
     this.notify()
@@ -419,6 +421,7 @@ class TabBrowser {
   }
 
   select (id) {
+    this.onActiveTabChanged()
     const tab = this.getTab(id)
     this.activeId = id
     this.layout()
@@ -771,6 +774,7 @@ class TabBrowser {
   }
 
   async close (id) {
+    this.onActiveTabChanged()
     const tab = this.tabs.get(id)
     if (!tab) return { ok: true, closed: true }
     if (tab.closePromise) return await tab.closePromise

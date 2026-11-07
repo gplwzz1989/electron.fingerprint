@@ -20,7 +20,7 @@ const desktopBridge = {
 }
 const bridgeContract = { browserApi, desktopBridge }
 const businessChannels = new Set([...Object.values(browserApi), ...Object.values(desktopBridge)])
-const shellChannels = new Set(['tabs:list', 'tabs:select', 'tabs:close', 'tabs:reorder', 'tabs:navigate', 'tabs:dashboard', 'tabs:ordinary', 'tabs:devtools', 'tabs:save-auth', 'window:action', 'system:control-window', 'tabs:list-v2', 'tabs:select-v2', 'tabs:close-v2', 'tabs:navigate-v2', 'tabs:create-v2', 'tabs:open-devtools', 'tabs:dashboard-v2'])
+const shellChannels = new Set(['extensions:toolbar', 'extensions:popup', 'extensions:close-popup', 'tabs:list', 'tabs:select', 'tabs:close', 'tabs:reorder', 'tabs:navigate', 'tabs:dashboard', 'tabs:ordinary', 'tabs:devtools', 'tabs:save-auth', 'window:action', 'system:control-window', 'tabs:list-v2', 'tabs:select-v2', 'tabs:close-v2', 'tabs:navigate-v2', 'tabs:create-v2', 'tabs:open-devtools', 'tabs:dashboard-v2'])
 const managementChannels = new Set(['tabs:create-managed', 'tabs:set-capabilities', 'updates:install', 'system:install-update', 'tabs:open-auth'])
 const capabilityGroups = new Set(['application', 'system', 'workspace', 'presets', 'profiles', 'environments', 'groups', 'tabs', 'proxy', 'actions', 'tls', 'x-grok', 'automation', 'task'])
 const bridgeArguments = () => ['--qijie-api-contract=' + encodeURIComponent(JSON.stringify(bridgeContract))]

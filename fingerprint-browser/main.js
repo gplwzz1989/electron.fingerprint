@@ -25,6 +25,8 @@ const { TabBrowser } = require('./browser-tabs')
 const { ExtensionManager } = require('./extension-manager')
 let extensionManager
 const extensionWindows = new Set()
+const { ExtensionPopup } = require('./extension-popup')
+const extensionPopup = new ExtensionPopup(() => dashboardWindow)
 const { TaskRepository } = require('./task-repository')
 const { TaskGateway } = require('./task-gateway')
 let taskRepository
@@ -428,10 +430,19 @@ function registerIpc () {
     capabilityRegistry.assert(event, channels.get(event))
   }
   const notifyExtensions = () => {
+    if (dashboardWindow && !dashboardWindow.isDestroyed()) dashboardWindow.webContents.send('extensions:changed')
     for (const tab of tabBrowser.tabs.values()) {
       if (tab.kind === 'extensions' && !tab.view.webContents.isDestroyed()) tab.view.webContents.send('extensions:changed')
     }
   }
+  ipcMain.on('extensions:dismiss-popup', event => extensionPopup.dismiss(event))
+  handle('extensions:close-popup', async () => { extensionPopup.close(); return { ok: true } })
+  handle('extensions:toolbar', async () => ({ ok: true, extensions: extensionManager.list().filter(item => item.enabled && item.hasPopup && !item.pendingDelete).map(item => ({ id: item.id, name: item.name })) }))
+  handle('extensions:popup', async (_event, input) => {
+    const tab = tabBrowser.tabs.get(tabBrowser.activeId)
+    const profileSession = tab?.kind === 'extensions' ? tab.extensionTargetSession : tab?.view.webContents.session || session.fromPartition('persist:ordinary-browser')
+    return { ok: true, opened: await extensionPopup.open({ id: input?.id, profileSession, url: extensionManager.pageUrl(profileSession, input?.id, 'popup'), anchor: input?.anchor }) }
+  })
   handle('extensions:list', async () => {
     await extensionManager.pending
     return { ok: true, extensions: extensionManager.list() }
@@ -459,8 +470,18 @@ function registerIpc () {
     if (!tab || !['popup', 'options'].includes(input?.type)) throw new ProfileValidationError('插件页面参数无效。')
     const profileSession = tab.extensionTargetSession
     const url = extensionManager.pageUrl(profileSession, input.id, input.type)
+    if (input.type === 'popup') {
+      const anchor = await dashboardWindow.webContents.executeJavaScript(`(() => {
+        const button = [...document.querySelectorAll('.extension-button')].find(item => item.dataset.id === ${JSON.stringify(input.id)})
+        if (!button) return null
+        const bounds = button.getBoundingClientRect()
+        return { right: bounds.right, bottom: bounds.bottom + 6 }
+      })()`)
+      await extensionPopup.open({ id: input.id, profileSession, url, anchor })
+      return { ok: true }
+    }
     const hostname = new URL(url).hostname
-    const window = new BrowserWindow({ width: input.type === 'options' ? 920 : 440, height: input.type === 'options' ? 700 : 600, parent: dashboardWindow, autoHideMenuBar: true, title: '插件页面', webPreferences: { session: profileSession, contextIsolation: true, nodeIntegration: false, sandbox: true } })
+    const window = new BrowserWindow({ width: 920, height: 700, parent: dashboardWindow, autoHideMenuBar: true, title: '插件设置', webPreferences: { session: profileSession, contextIsolation: true, nodeIntegration: false, sandbox: true } })
     const entry = { window, profileSession, id: input.id }
     extensionWindows.add(entry)
     window.on('closed', () => extensionWindows.delete(entry))
@@ -2037,6 +2058,7 @@ async function start () {
     extensionManager = new ExtensionManager(path.join(app.getPath('userData'), 'extensions'), target => shell.trashItem(target))
     await extensionManager.initialize()
     extensionManager.onUnload = (profileSession, id) => {
+      if (extensionPopup.current?.profileSession === profileSession && extensionPopup.current.id === id) extensionPopup.close()
       for (const entry of extensionWindows) {
         if (entry.profileSession === profileSession && entry.id === id && !entry.window.isDestroyed()) entry.window.destroy()
       }
@@ -2047,6 +2069,7 @@ async function start () {
     await extensionManager.attachSession(ordinarySession)
     tabBrowser = new TabBrowser(app.getPath('userData'), environmentRepository, {
       extensionManager,
+      onActiveTabChanged: () => extensionPopup.close(),
       getWindow: () => dashboardWindow,
       capabilityRegistry,
       onSessionCreated: profileSession => automationServer?.attachSession(profileSession, capabilityRegistry),

@@ -10,6 +10,10 @@ contextBridge.exposeInMainWorld('browserShell', {
   windowAction: action => ipcRenderer.invoke('window:action', action),
   devtools: id => ipcRenderer.invoke('tabs:devtools', id),
   saveAuth: id => ipcRenderer.invoke('tabs:save-auth', id),
+  extensionToolbar: () => ipcRenderer.invoke('extensions:toolbar'),
+  openExtensionPopup: input => ipcRenderer.invoke('extensions:popup', input),
+  closeExtensionPopup: () => ipcRenderer.invoke('extensions:close-popup'),
+  onExtensionsChanged: callback => { const listener = () => callback(); ipcRenderer.on('extensions:changed', listener); return () => ipcRenderer.removeListener('extensions:changed', listener) },
   onState: callback => { const listener = (_event, state) => callback(state?.data || state); ipcRenderer.on('tabs:changed', listener); return () => ipcRenderer.removeListener('tabs:changed', listener) },
   onFocusAddress: callback => { const listener = () => callback(); ipcRenderer.on('shell:focus-address', listener); return () => ipcRenderer.removeListener('shell:focus-address', listener) }
 })

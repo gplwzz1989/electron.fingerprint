@@ -14,6 +14,28 @@
   let closeResizeTimer
   let addressRevision = 0
   const pendingCloses = new Set()
+  async function refreshExtensions () {
+    const result = await bridge.extensionToolbar()
+    if (!result?.ok) return
+    const toolbar = document.getElementById('extension-actions')
+    toolbar.replaceChildren()
+    for (const extension of result.extensions) {
+      const button = document.createElement('button')
+      button.dataset.action = 'extension-popup'
+      button.dataset.id = extension.id
+      button.className = 'extension-button'
+      button.textContent = extension.name.slice(0, 1)
+      button.title = extension.name
+      button.setAttribute('aria-label', `打开插件 ${extension.name}`)
+      toolbar.append(button)
+    }
+  }
+  document.addEventListener('pointerdown', event => {
+    if (!event.target.closest('[data-action="extension-popup"]')) void bridge.closeExtensionPopup().catch(() => {})
+  }, true)
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') void bridge.closeExtensionPopup().catch(() => {}) })
+  bridge.onExtensionsChanged(() => { void refreshExtensions().catch(() => {}) })
+  void refreshExtensions().catch(() => {})
   function releaseCloseLayout () { clearTimeout(closeResizeTimer); frozenLayout = null; updateLayout() }
   function holdCloseLayout (id) {
     clearTimeout(closeResizeTimer)
@@ -108,6 +130,10 @@
   document.addEventListener('click', event => {
     const button = event.target.closest('[data-action]'); if (!button || button.disabled) return
     const action = button.dataset.action; const id = button.dataset.id
+    if (action === 'extension-popup') {
+      const bounds = button.getBoundingClientRect()
+      void call(() => bridge.openExtensionPopup({ id, anchor: { right: bounds.right, bottom: bounds.bottom + 6 } }))
+    }
     if (['new', 'home', 'select'].includes(action)) releaseCloseLayout()
     if (action === 'new') void call(() => bridge.create())
     else if (action === 'home') void call(() => bridge.home())
