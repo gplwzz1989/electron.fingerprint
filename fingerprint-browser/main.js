@@ -1127,9 +1127,9 @@ function registerIpc () {
       if (payload.environmentId) {
         const environment = environmentRepository.get(payload.environmentId)
         if (!environment) throw new ProfileValidationError('找不到指定的浏览器环境。')
-        result = await tabBrowser.openPage(environment, randomUUID(), targetUrl, { ...policy, name: pinnedTitle, authType: 'custom', showSaveButton, authConfig: payload })
+        result = await tabBrowser.openPage(environment, randomUUID(), targetUrl, { ...policy, name: pinnedTitle, authType: 'custom', showSaveButton, authConfig: payload }, undefined, { waitForPageLoad: false })
       } else {
-        result = await tabBrowser.openOrdinary(targetUrl, { kind: 'managed', name: pinnedTitle, authType: 'custom', showSaveButton, authConfig: payload, ...policy })
+        result = await tabBrowser.openOrdinary(targetUrl, { kind: 'managed', name: pinnedTitle, authType: 'custom', showSaveButton, authConfig: payload, waitForPageLoad: false, ...policy })
       }
       const tab = tabBrowser.tabs?.get?.(result.tabId) || null
       if (tab) {
@@ -1356,9 +1356,14 @@ function registerIpc () {
         throw err
       }
       const tab = tabBrowser.getTab(req.id)
-      if (tab && !tab.hasPushedAuthUpdate && (tab.authType === 'platform' || tab.authType === 'custom') && (tab.authConfig?.accountId || tab.authConfig?.websiteAccountId)) {
+      if (tab && !tab.loading && !tab.view?.webContents?.isLoading() && !tab.hasPushedAuthUpdate && (tab.authType === 'platform' || tab.authType === 'custom') && (tab.authConfig?.accountId || tab.authConfig?.websiteAccountId)) {
         tab.hasPushedAuthUpdate = true
-        await saveTabAuth(req.id).catch(() => {})
+        try {
+          await Promise.race([
+            saveTabAuth(req.id),
+            new Promise(resolve => setTimeout(resolve, 800))
+          ])
+        } catch {}
       }
       await tabBrowser.close(req.id)
       notifyBusiness('environments:changed')
@@ -1440,9 +1445,14 @@ function registerIpc () {
         if (action === 'reorder') tabBrowser.reorder(payload)
         if (action === 'close') {
           const tab = tabBrowser.getTab(payload)
-          if (tab && !tab.hasPushedAuthUpdate && (tab.authType === 'platform' || tab.authType === 'custom') && (tab.authConfig?.accountId || tab.authConfig?.websiteAccountId)) {
+          if (tab && !tab.loading && !tab.view?.webContents?.isLoading() && !tab.hasPushedAuthUpdate && (tab.authType === 'platform' || tab.authType === 'custom') && (tab.authConfig?.accountId || tab.authConfig?.websiteAccountId)) {
             tab.hasPushedAuthUpdate = true
-            await saveTabAuth(payload).catch(() => {})
+            try {
+              await Promise.race([
+                saveTabAuth(payload),
+                new Promise(resolve => setTimeout(resolve, 800))
+              ])
+            } catch {}
           }
           await tabBrowser.close(payload)
           notifyBusiness('environments:changed')

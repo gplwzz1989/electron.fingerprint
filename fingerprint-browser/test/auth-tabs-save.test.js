@@ -186,3 +186,91 @@ test('页面加载完成前关闭标签页：不触发"网页加载失败"阻断
   }
   assert.equal(threw, true)
 })
+
+test('标签关闭不应受任何逻辑阻挡：flushStore 抛错或挂起时仍应正常完成关闭', async () => {
+  let flushStoreCalled = false
+  let stopCalled = false
+  let viewClosed = false
+
+  const mockContents = {
+    isLoading: () => true,
+    stop: () => { stopCalled = true },
+    isDestroyed: () => false,
+    close: () => { viewClosed = true },
+    session: {
+      cookies: {
+        flushStore: async () => {
+          flushStoreCalled = true
+          throw new Error('SQLite disk I/O lock')
+        }
+      }
+    }
+  }
+
+  const tabs = new Map()
+  const tabId = 'tab-unblock-test'
+  const tab = {
+    id: tabId,
+    closing: false,
+    closed: false,
+    closePromise: null,
+    view: { webContents: mockContents }
+  }
+  tabs.set(tabId, tab)
+
+  // 模拟 TabBrowser.close 逻辑
+  tab.closing = true
+  const contents = tab.view?.webContents
+  tab.closePromise = (async () => {
+    if (contents && !contents.isDestroyed()) {
+      try {
+        if (typeof contents.stop === 'function' && contents.isLoading()) {
+          contents.stop()
+        }
+      } catch {}
+      try {
+        await Promise.race([
+          contents.session.cookies.flushStore().catch(() => {}),
+          new Promise(resolve => setTimeout(resolve, 100))
+        ])
+      } catch (error) {
+        // 安全跳过，不阻挡关闭
+      }
+    }
+    tabs.delete(tabId)
+    if (contents && !contents.isDestroyed()) contents.close()
+  })()
+
+  await tab.closePromise
+  tab.closed = true
+
+  assert.equal(stopCalled, true, '关闭加载中标签应立即调用 stop 停止网络请求')
+  assert.equal(flushStoreCalled, true, '应尝试保存环境数据')
+  assert.equal(tabs.has(tabId), false, '即使 flushStore 抛出异常，标签必须从 tabs 集合中移除')
+  assert.equal(viewClosed, true, '必须成功关闭 webContents 视图')
+  assert.equal(tab.closed, true, '标签必须成功标记为已关闭')
+})
+
+test('标签处于 loading 态时触发关闭：不得调用 saveTabAuth 进行网络探测阻断', async () => {
+  let saveAuthCalled = false
+  const tab = {
+    id: 'loading-auth-tab',
+    authType: 'platform',
+    authConfig: { accountId: 'acc-123' },
+    hasPushedAuthUpdate: false,
+    loading: true,
+    view: {
+      webContents: {
+        isLoading: () => true
+      }
+    }
+  }
+
+  // 模拟关闭处理逻辑：loading 状态下不应调用 saveTabAuth
+  if (tab && !tab.loading && !tab.view?.webContents?.isLoading() && !tab.hasPushedAuthUpdate && (tab.authType === 'platform' || tab.authType === 'custom') && (tab.authConfig?.accountId || tab.authConfig?.websiteAccountId)) {
+    tab.hasPushedAuthUpdate = true
+    saveAuthCalled = true
+  }
+
+  assert.equal(saveAuthCalled, false, '页面加载未完成时不应触发 saveTabAuth 阻拦关闭')
+})

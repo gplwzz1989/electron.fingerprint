@@ -477,7 +477,35 @@ class TabBrowser {
     contents.on('did-fail-load', (_event, code, _description, _url, main) => { if (main && code !== -3) { tab.error = '网页加载失败，请检查网址和网络后刷新。'; this.notify() } })
     contents.on('render-process-gone', () => { tab.error = '网页进程已退出，请刷新后重试。'; this.notify() })
     this.select(tab.id)
-    try { if (url === 'about:blank' && kind === 'ordinary') await contents.loadURL(NEW_TAB_URL); else await contents.loadURL(url) } catch { tab.error = '网页加载失败，请检查网址和网络后刷新。'; this.notify() }
+    if (options.waitForPageLoad === false) {
+      tab.loading = true
+      this.notify()
+      void (async () => {
+        try {
+          if (url === 'about:blank' && kind === 'ordinary') await contents.loadURL(NEW_TAB_URL)
+          else await contents.loadURL(url)
+        } catch (error) {
+          if (!this.tabs.has(tab.id) || tab.closing || tab.closed || tab.closePromise || contents?.isDestroyed?.()) return
+          if (error?.code === 'ERR_ABORTED' || error?.errno === -3) return
+          tab.loading = false
+          tab.error = '网页加载失败，请检查网址和网络后刷新。'
+          this.notify()
+        }
+      })()
+      if (url === 'about:blank' && kind === 'ordinary') { this.window.webContents.focus(); this.window.webContents.send('shell:focus-address') }
+      return { tabId: tab.id, loading: true }
+    }
+    try {
+      if (url === 'about:blank' && kind === 'ordinary') await contents.loadURL(NEW_TAB_URL)
+      else await contents.loadURL(url)
+    } catch (error) {
+      if (!this.tabs.has(tab.id) || tab.closing || tab.closed || tab.closePromise || contents?.isDestroyed?.()) {
+        return { tabId: tab.id, closed: true }
+      }
+      if (error?.code === 'ERR_ABORTED' || error?.errno === -3) return { tabId: tab.id }
+      tab.error = '网页加载失败，请检查网址和网络后刷新。'
+      this.notify()
+    }
     if (url === 'about:blank' && kind === 'ordinary') { this.window.webContents.focus(); this.window.webContents.send('shell:focus-address') }
     return { tabId: tab.id }
   }
@@ -783,9 +811,17 @@ class TabBrowser {
     tab.closePromise = (async () => {
       if (contents && !contents.isDestroyed()) {
         try {
-          await contents.session.cookies.flushStore()
-        } catch {
-          throw new ProfileValidationError('环境数据保存失败，标签仍保持打开状态。')
+          if (typeof contents.stop === 'function' && contents.isLoading()) {
+            contents.stop()
+          }
+        } catch {}
+        try {
+          await Promise.race([
+            contents.session.cookies.flushStore().catch(() => {}),
+            new Promise(resolve => setTimeout(resolve, 800))
+          ])
+        } catch (error) {
+          console.warn('[关闭标签页] 保存环境数据异常，安全跳过:', error?.message || error)
         }
       }
       const environmentId = tab.environmentId || tab.ownerEnvironmentId
@@ -888,6 +924,7 @@ class TabBrowser {
         try {
           await loadUrlWithProxyTimeout(contents, url === 'about:blank' && tab.kind === 'ordinary' ? NEW_TAB_URL : url, tab.profile?.proxy)
         } catch (error) {
+          if (!this.tabs.has(tab.id) || tab.closing || tab.closed || tab.closePromise || contents?.isDestroyed?.()) return
           if (error?.code === 'ERR_ABORTED' || error?.errno === -3) return
           if (error instanceof ProfileValidationError) throw error
           throw new ProfileValidationError('网页加载失败，请检查网址和网络连接。')
