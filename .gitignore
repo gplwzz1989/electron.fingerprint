@@ -48,6 +48,7 @@ ts-gen
 
 # Used to accelerate CI builds
 .depshash
+fingerprint-browser/media-platform-node/
 
 # Used to accelerate builds after sync
 patches/mtime-cache.json

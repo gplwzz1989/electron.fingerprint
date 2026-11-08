@@ -90,7 +90,20 @@ try {
   if ($LASTEXITCODE -ne 0) { throw '平台能力包不可用，已保留旧产物。' }
   $platformManifest = Get-Content -LiteralPath (Join-Path $PlatformRuntimeRoot 'manifest.json') -Raw -Encoding utf8 | ConvertFrom-Json
 
-  if (!$MediaPlatformRuntimeRoot) { $MediaPlatformRuntimeRoot = Join-Path $projectRoot 'media-platform-node' }
+  if (!$MediaPlatformRuntimeRoot) {
+    $mediaPlatformCandidates = @(
+      (Join-Path $projectRoot 'media-platform-node'),
+      'F:\mywork\media-platform\dist\node',
+      (Join-Path $projectRoot '..\media-platform\dist\node')
+    )
+    foreach ($cand in $mediaPlatformCandidates) {
+      if (Test-Path -LiteralPath (Join-Path $cand 'node-manifest.json')) {
+        $MediaPlatformRuntimeRoot = $cand
+        break
+      }
+    }
+  }
+  if (!$MediaPlatformRuntimeRoot) { throw '请通过 MediaPlatformRuntimeRoot 指定已发布的 Node 发布功能包目录。' }
   $MediaPlatformRuntimeRoot = (Resolve-Path -LiteralPath $MediaPlatformRuntimeRoot).Path
   if ($MediaPlatformRuntimeRoot.StartsWith($distRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Node 发布功能包输入不能位于待清理目录。' }
   $mediaManifest = Get-Content -LiteralPath (Join-Path $MediaPlatformRuntimeRoot 'node-manifest.json') -Raw -Encoding utf8 | ConvertFrom-Json
