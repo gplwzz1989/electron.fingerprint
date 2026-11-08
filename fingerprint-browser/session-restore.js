@@ -8,8 +8,12 @@ function validateSessionSnapshot (snapshot) {
   if (!snapshot || snapshot.format !== 'desktop-session-v1' || Buffer.byteLength(JSON.stringify(snapshot)) > 262144 || !Array.isArray(snapshot.origins) || !snapshot.origins.length || snapshot.origins.length > 8 || !Array.isArray(snapshot.cookies) || snapshot.cookies.length > 1000) fail()
   const origins = snapshot.origins.map(value => { try { const url = new URL(value); if (url.protocol !== 'https:' || url.origin !== value) fail(); return url.origin } catch { return fail() } })
   if (snapshot.version !== undefined && !(typeof snapshot.version === 'string' && snapshot.version.length > 0 && snapshot.version.length <= 160 || Number.isSafeInteger(snapshot.version) && snapshot.version > 0)) fail()
-  const cookies = snapshot.cookies.map(cookie => {
-    if (!cookie || typeof cookie.name !== 'string' || !cookie.name || /[\x00-\x20\x7f=;,]/.test(cookie.name) || typeof cookie.value !== 'string' || /[\r\n\x00]/.test(cookie.value) || typeof cookie.domain !== 'string') fail()
+  const cookies = []
+  for (const cookie of snapshot.cookies) {
+    if (!cookie || typeof cookie.name !== 'string') fail()
+    // 忽略空名称的无效匿名 Cookie，不中断整包恢复
+    if (!cookie.name.trim()) continue
+    if (/[\x00-\x20\x7f=;,]/.test(cookie.name) || typeof cookie.value !== 'string' || /[\r\n\x00]/.test(cookie.value) || typeof cookie.domain !== 'string') fail()
     // 当前 Electron Cookie 写接口未声明分区键，不能将分区 Cookie 静默降级为普通 Cookie。
     if (cookie.partitionKey !== undefined && cookie.partitionKey !== null) fail()
     const domainCookie = cookie.domain.startsWith('.')
@@ -27,8 +31,8 @@ function validateSessionSnapshot (snapshot) {
     if (domainCookie) result.domain = cookie.domain
     if (cookie.expirationDate !== undefined) result.expirationDate = cookie.expirationDate
     if (cookie.sameSite !== undefined) result.sameSite = cookie.sameSite
-    return result
-  })
+    cookies.push(result)
+  }
   const storage = snapshot.storage || {}
   if (typeof storage !== 'object' || Array.isArray(storage) || Object.keys(storage).some(origin => !origins.includes(origin))) fail()
   for (const entries of Object.values(storage)) if (!entries || typeof entries !== 'object' || Array.isArray(entries) || Object.entries(entries).some(([key, value]) => key.length > 512 || typeof value !== 'string')) fail()

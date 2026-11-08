@@ -50,3 +50,12 @@ test('非法来源、Cookie越界、hostOnly跨子域、非法字段与超大快
     const value = snapshot(); mutate(value); assert.throws(() => validateSessionSnapshot(value), /恢复已阻止/)
   }
 })
+
+test('包含空名称或匿名 Cookie 时安全跳过并正常恢复其他有效 Cookie', () => {
+  const value = snapshot()
+  value.cookies.unshift({ name: '', value: 'anonymous', domain: 'creator.example.com', path: '/' })
+  value.cookies.push({ name: '   ', value: 'blank', domain: 'creator.example.com', path: '/' })
+  const normalized = validateSessionSnapshot(value)
+  assert.equal(normalized.cookies.length, 1)
+  assert.equal(normalized.cookies[0].name, 'session')
+})

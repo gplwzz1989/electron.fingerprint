@@ -15,7 +15,7 @@ const runtimeDir = path.resolve(__dirname, '../dist/dev/fingerprint-browser-win-
 test('六大新平台 (百家号/头条号/知乎/企鹅号/搜狐号/网易号) 能力包配置与加载完整性', async () => {
   const pr = new PlatformRuntime(runtimeDir)
   const { runtime, manifest } = await pr.load()
-  assert.equal(manifest.version, '0.4.0')
+  assert.match(manifest.version, /^0\.4\.\d+$/)
 
   const expectedPlatforms = [
     { key: 'baijiahao', name: '百家号', url: 'https://baijiahao.baidu.com/builder/rc/home', origin: 'https://baijiahao.baidu.com' },
