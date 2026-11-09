@@ -32,10 +32,22 @@ class MediaPublishHost {
   private runtime?: Runtime
   private packages?: Packages
   private readonly owners = new Map<string, Owner>()
+  private readonly trustedLocalFiles = new Set<string>()
   private writes: Promise<void> = Promise.resolve()
   private events: Promise<void> = Promise.resolve()
 
   constructor(input: MediaPublishHost['input']) { this.input = input }
+
+  allowLocalFile(filePath: string): void {
+    if (typeof filePath === 'string' && filePath.trim()) {
+      this.trustedLocalFiles.add(path.normalize(filePath).toLowerCase())
+    }
+  }
+
+  isTrustedLocalFile(filePath: string): boolean {
+    if (typeof filePath !== 'string' || !filePath.trim()) return false
+    return this.trustedLocalFiles.has(path.normalize(filePath).toLowerCase())
+  }
 
   get available(): boolean { return Boolean(this.runtime?.available) }
 
@@ -68,7 +80,7 @@ class MediaPublishHost {
   async capabilities(input: Parameters<MediaPlatformService['getCapabilities']>[0]): Promise<unknown> {
     const result = await this.core().call({ operation: 'getCapabilities', payload: input })
     if (!result.ok) return this.reply(result)
-    return { ok: true, data: { ...result.data, clientId: this.state?.clientId, clientCapabilities: ['media-publish-video-input-v1'], runtime: this.runtime?.current, update: this.packages?.state } }
+    return { ok: true, data: { ...result.data, clientId: this.state?.clientId, clientCapabilities: ['media-publish-video-input-v1', 'media-publish-local-file-v1'], runtime: this.runtime?.current, update: this.packages?.state } }
   }
 
   async submit(input: SubmitInput): Promise<unknown> {
@@ -150,7 +162,13 @@ class MediaPublishHost {
       assets = [task.content.video, task.content.covers.primary, ...(task.content.covers.horizontal ? [task.content.covers.horizontal] : [])]
     } else throw new MediaClientError('CONTENT_TYPE_UNSUPPORTED', '当前客户端暂不支持此发布类型。')
     for (const asset of assets) {
-      const source = asset?.source as { kind?: unknown; url?: unknown; headers?: unknown } | undefined;
+      const source = asset?.source as { kind?: unknown; url?: unknown; path?: unknown; headers?: unknown } | undefined;
+      if (source?.kind === 'file') {
+        if (typeof source.path !== 'string' || !this.isTrustedLocalFile(source.path)) {
+          throw new MediaClientError('ASSET_INVALID', '本地素材未获当前工作空间授权或路径无效。')
+        }
+        continue
+      }
       let url: URL
       try { url = new URL(source?.kind === 'url' && typeof source.url === 'string' ? source.url : '') } catch { throw new MediaClientError('ASSET_INVALID', '请使用服务端提供的已授权素材地址。') }
       if (url.origin !== new URL(this.input.homeUrl).origin || url.username || url.password || source?.headers !== undefined) throw new MediaClientError('ASSET_INVALID', '素材来源未获当前工作空间授权。')

@@ -78,6 +78,17 @@ contextBridge.exposeInMainWorld('desktopBridge', {
   startPlatformTask: payload => ipcRenderer.invoke('platform:start', payload),
   pollPlatformTask: payload => ipcRenderer.invoke('platform:poll', payload),
   cancelPlatformTask: payload => ipcRenderer.invoke('platform:cancel', payload),
+  getFilePath: file => {
+    try {
+      const { webUtils } = require('electron')
+      if (webUtils && typeof webUtils.getPathForFile === 'function') {
+        const p = webUtils.getPathForFile(file)
+        if (p) return p
+      }
+    } catch {}
+    return (file && typeof file.path === 'string') ? file.path : ''
+  },
+  allowLocalMedia: input => ipcRenderer.invoke('media-publish:allow-local-media', input),
   mediaPublishCapabilities: input => ipcRenderer.invoke('media-publish:capabilities', input || {}),
   submitMediaPublish: input => ipcRenderer.invoke('media-publish:submit', input),
   queryMediaPublishOptions: input => ipcRenderer.invoke('media-publish:options', input),

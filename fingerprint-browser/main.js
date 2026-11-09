@@ -499,8 +499,21 @@ function registerIpc () {
       return await mediaPublishHost[method](input)
     })
   }
+  handle('media-publish:allow-local-media', async (event, input) => {
+    if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以授权本地文件。')
+    const list = Array.isArray(input?.paths) ? input.paths : (Array.isArray(input?.files) ? input.files : (typeof input?.path === 'string' ? [input.path] : (typeof input === 'string' ? [input] : [])))
+    let added = 0
+    for (const p of list) {
+      if (typeof p === 'string' && p.trim()) {
+        mediaPublishHost?.allowLocalFile(p)
+        added++
+      }
+    }
+    if (added > 0) return { ok: true }
+    return { ok: false, error: '本地文件路径无效。' }
+  })
   handle('application:runtime', async event => {
-    try { assertTrusted(event); return { ok: true, platform: process.platform, chromiumVersion: process.versions.chrome, environment: clientConfig.environment, protocolVersion: 1, appName: clientConfig.appName, capabilities: mediaPublishHost?.available ? ['media-publish-v1', 'media-publish-options-v1', 'media-publish-video-input-v1'] : [] } } catch { return { ok: false, error: '当前页面无权访问本机能力。' } }
+    try { assertTrusted(event); return { ok: true, platform: process.platform, chromiumVersion: process.versions.chrome, environment: clientConfig.environment, protocolVersion: 1, appName: clientConfig.appName, capabilities: mediaPublishHost?.available ? ['media-publish-v1', 'media-publish-options-v1', 'media-publish-video-input-v1', 'media-publish-local-file-v1'] : [] } } catch { return { ok: false, error: '当前页面无权访问本机能力。' } }
   })
   handle('system:get-runtime', async (event, req) => {
     try {

@@ -8,6 +8,7 @@ const browserApi = {
   toggleXPanel: 'x-grok:toggle-panel', getXStatus: 'x-grok:status', toggleX: 'x-grok:toggle', updateXConfig: 'x-grok:update-config', requestLocalApi: 'automation:request'
 }
 const desktopBridge = {
+  allowLocalMedia: 'media-publish:allow-local-media',
   mediaPublishCapabilities: 'media-publish:capabilities', submitMediaPublish: 'media-publish:submit', queryMediaPublishOptions: 'media-publish:options', readMediaPublish: 'media-publish:read', cancelMediaPublish: 'media-publish:cancel', resumeMediaPublish: 'media-publish:resume',
   platformStatus: 'platform:status', startPlatformTask: 'platform:start', pollPlatformTask: 'platform:poll', cancelPlatformTask: 'platform:cancel',
   executeTask: 'task:execute', queryTask: 'task:query', cancelTask: 'task:cancel',

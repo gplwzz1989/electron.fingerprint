@@ -29,6 +29,14 @@ test('视频与封面来源逐项校验，网页不能通过新分支读取本�
   local.items[0].task.content.video.source = { kind: 'file', path: 'C:/private-file.mp4' }
   await assert.rejects(host.submit(local), error => error.code === 'ASSET_INVALID')
   assert.equal(calls.length, 1)
+
+  // 授权受信任本地文件后，应正常放行直发
+  host.allowLocalFile('C:/my-authorized-video.mp4')
+  const authorizedLocal = structuredClone(command)
+  authorizedLocal.items[0].task.content.video.source = { kind: 'file', path: 'C:/my-authorized-video.mp4' }
+  const reply = await host.submit(authorizedLocal)
+  assert.equal(reply.ok, true)
+  assert.equal(calls.length, 2)
 })
 
 test('功能包初始化失败退出后，能够切换到已校验的有效版本', { skip: !process.env.MEDIA_NODE_TEST_RELEASE }, async () => {
