@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 // 远程应用仅暴露必要能力，远程页面不能访问文件系统或任意 IPC。
 contextBridge.exposeInMainWorld('desktopBridge', {
@@ -80,12 +80,13 @@ contextBridge.exposeInMainWorld('desktopBridge', {
   cancelPlatformTask: payload => ipcRenderer.invoke('platform:cancel', payload),
   getFilePath: file => {
     try {
-      const { webUtils } = require('electron')
       if (webUtils && typeof webUtils.getPathForFile === 'function') {
         const p = webUtils.getPathForFile(file)
         if (p) return p
       }
-    } catch {}
+    } catch (err) {
+      console.warn('[desktopBridge] getFilePath webUtils 异常:', err)
+    }
     return (file && typeof file.path === 'string') ? file.path : ''
   },
   allowLocalMedia: input => ipcRenderer.invoke('media-publish:allow-local-media', input),
