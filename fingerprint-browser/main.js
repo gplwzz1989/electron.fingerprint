@@ -1,7 +1,7 @@
 const path = require('node:path')
 const fs = require('node:fs/promises')
 const { randomUUID } = require('node:crypto')
-const { app, BrowserWindow, WebContentsView, Menu, dialog, ipcMain, shell, safeStorage, screen, webContents, session } = require('electron/main')
+const { app, BrowserWindow, WebContentsView, Menu, dialog, ipcMain, shell, safeStorage, screen, webContents, session, protocol, net } = require('electron/main')
 const { pathToFileURL } = require('node:url')
 const { TabCapabilities } = require('./tab-capabilities')
 const { bridgeArguments } = require('./client-api-contract')
@@ -76,6 +76,37 @@ const fingerprintRuntime = { platform: process.platform, chromiumVersion: proces
 // WebGPU 防护由所属 Session 的图形模块控制，避免影响未启用保护的环境。
 // 禁用 Blink 自动化受控特性，规避各类风控与 BotGuard 对自动化标志的底层探测
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled')
+
+// 注册 local-media 特权协议，允许 SaaS 管理页面安全访问与直接展示本地媒体资源
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'local-media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true
+    }
+  }
+])
+
+function resolveLocalMediaPath (rawUrl) {
+  try {
+    const parsed = new URL(rawUrl)
+    const queryPath = parsed.searchParams.get('path')
+    if (queryPath) return path.normalize(queryPath)
+    let full = (parsed.host && !['local', 'localhost'].includes(parsed.host))
+      ? (parsed.host + parsed.pathname)
+      : parsed.pathname
+    if (full.startsWith('/') && /^\/[a-zA-Z]:/.test(full)) {
+      full = full.slice(1)
+    }
+    return path.normalize(decodeURIComponent(full))
+  } catch {
+    return null
+  }
+}
 
 // 全局 WebContents 增强：禁用后台限速，并对 webview 页面自动装载可见性与焦点保持脚本
 app.on('web-contents-created', (_event, contents) => {
@@ -513,7 +544,7 @@ function registerIpc () {
     return { ok: false, error: '本地文件路径无效。' }
   })
   handle('application:runtime', async event => {
-    try { assertTrusted(event); return { ok: true, platform: process.platform, chromiumVersion: process.versions.chrome, environment: clientConfig.environment, protocolVersion: 1, appName: clientConfig.appName, capabilities: mediaPublishHost?.available ? ['media-publish-v1', 'media-publish-options-v1', 'media-publish-video-input-v1', 'media-publish-local-file-v1'] : [] } } catch { return { ok: false, error: '当前页面无权访问本机能力。' } }
+    try { assertTrusted(event); return { ok: true, platform: process.platform, chromiumVersion: process.versions.chrome, environment: clientConfig.environment, protocolVersion: 1, appName: clientConfig.appName, capabilities: mediaPublishHost?.available ? ['media-publish-v1', 'media-publish-options-v1', 'media-publish-video-input-v1', 'media-publish-local-file-v1', 'media-publish-article-v1'] : [] } } catch { return { ok: false, error: '当前页面无权访问本机能力。' } }
   })
   handle('system:get-runtime', async (event, req) => {
     try {
@@ -2035,6 +2066,53 @@ async function createDashboard () {
   if (process.env.FP_AUTH_DEBUG === '1') contents.on('console-message', (_event, _level, message) => { if (typeof message === 'string' && message.startsWith('[授权诊断]')) console.log(message) })
   capabilityRegistry.register(contents, 'home', { pinnedUrl: clientConfig.appUrl })
   automationServer?.attachSession(contents.session, capabilityRegistry)
+  const dashboardSession = contents.session
+  if (!dashboardSession._dashboardCORSConfigured) {
+    dashboardSession._dashboardCORSConfigured = true
+    dashboardSession.webRequest.onBeforeSendHeaders((details, callback) => {
+      const activeId = dashboardView && !dashboardView.webContents.isDestroyed() ? dashboardView.webContents.id : -1
+      if (activeId !== -1 && details.webContentsId === activeId) {
+        let isDashboardOrigin = false
+        try {
+          if (clientConfig?.appUrl) {
+            isDashboardOrigin = details.url.startsWith(new URL(clientConfig.appUrl).origin)
+          }
+        } catch {}
+        if (!isDashboardOrigin && !details.url.startsWith('local-media:')) {
+          for (const key of Object.keys(details.requestHeaders)) {
+            if (/^(referer|origin)$/i.test(key)) delete details.requestHeaders[key]
+          }
+        }
+      }
+      callback({ requestHeaders: details.requestHeaders })
+    })
+    dashboardSession.webRequest.onHeadersReceived((details, callback) => {
+      const activeId = dashboardView && !dashboardView.webContents.isDestroyed() ? dashboardView.webContents.id : -1
+      if (activeId !== -1 && details.webContentsId === activeId) {
+        const responseHeaders = { ...(details.responseHeaders || {}) }
+        let isDashboardOrigin = false
+        try {
+          if (clientConfig?.appUrl) {
+            isDashboardOrigin = details.url.startsWith(new URL(clientConfig.appUrl).origin)
+          }
+        } catch {}
+        if (!isDashboardOrigin && !details.url.startsWith('local-media:')) {
+          for (const key of Object.keys(responseHeaders)) {
+            if (/^(access-control-allow-origin|access-control-allow-methods|access-control-allow-headers|cross-origin-resource-policy)$/i.test(key)) {
+              delete responseHeaders[key]
+            }
+          }
+          responseHeaders['access-control-allow-origin'] = ['*']
+          responseHeaders['access-control-allow-methods'] = ['GET, HEAD, POST, OPTIONS']
+          responseHeaders['access-control-allow-headers'] = ['*']
+          responseHeaders['cross-origin-resource-policy'] = ['cross-origin']
+        }
+        callback({ responseHeaders })
+        return
+      }
+      callback({ responseHeaders: details.responseHeaders })
+    })
+  }
   dashboardWindow.on('closed', () => {
     if (!contents.isDestroyed()) contents.close()
     if (dashboardWindow === window) { dashboardWindow = null; dashboardView = null }
@@ -2057,6 +2135,25 @@ async function createDashboard () {
 
 async function start () {
   await app.whenReady()
+  try {
+    protocol.handle('local-media', async request => {
+      try {
+        const filePath = resolveLocalMediaPath(request.url)
+        if (!filePath) return new Response('Invalid media path', { status: 400 })
+        const referrer = request.referrer || ''
+        const allowedOrigins = [
+          clientConfig?.appUrl ? new URL(clientConfig.appUrl).origin : null,
+          'file:',
+          'devtools:'
+        ].filter(Boolean)
+        const isAllowed = !referrer || allowedOrigins.some(origin => referrer.startsWith(origin))
+        if (!isAllowed) return new Response('Forbidden', { status: 403 })
+        return await net.fetch(pathToFileURL(filePath).toString())
+      } catch {
+        return new Response('File not found', { status: 404 })
+      }
+    })
+  } catch {}
   try {
     if (!await acquireClientLock()) {
       app.quit()

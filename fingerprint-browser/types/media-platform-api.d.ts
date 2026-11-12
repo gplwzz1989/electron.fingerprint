@@ -1,7 +1,8 @@
 // media-platform-api/1 公共类型发布物，随能力协议版本同步。
 // 独立 Node 发布核心的公共数据契约；业务标识和客户端引用由接入层管理。
 
-export type PlatformKey = 'douyin' | 'shipinhao' | 'kuaishou' | 'xiaohongshu' | 'weibo' | 'wechat' | 'bilibili';
+export type ArticlePlatformKey = 'toutiaohao' | 'baijiahao' | 'zhihu' | 'qiehao' | 'souhuhao' | 'wangyihao';
+export type PlatformKey = 'douyin' | 'shipinhao' | 'kuaishou' | 'xiaohongshu' | 'weibo' | 'wechat' | 'bilibili' | ArticlePlatformKey;
 export type ContentType = 'dynamic' | 'article' | 'video';
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };
@@ -100,7 +101,24 @@ export interface VideoPublishTaskV1 extends Omit<DynamicPublishTaskV1, 'platform
   contentType: 'video';
   content: VideoContent;
 }
-export type PublishTaskV1 = DynamicPublishTaskV1 | VideoPublishTaskV1;
+export interface ArticleContent {
+  title: string;
+  content: string;
+  summary?: string;
+  covers?: {
+    type: 'auto' | 'none' | 'single' | 'three';
+    images: ImageInput[];
+  };
+  tags?: string[];
+  columnId?: string;
+  original?: boolean;
+}
+export interface ArticlePublishTaskV1 extends Omit<DynamicPublishTaskV1, 'platformKey' | 'contentType' | 'content'> {
+  platformKey: ArticlePlatformKey;
+  contentType: 'article';
+  content: ArticleContent;
+}
+export type PublishTaskV1 = DynamicPublishTaskV1 | VideoPublishTaskV1 | ArticlePublishTaskV1;
 
 export interface MediaError {
   code: string;

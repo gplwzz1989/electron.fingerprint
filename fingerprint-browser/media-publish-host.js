@@ -81,7 +81,7 @@ class MediaPublishHost {
   async capabilities(input                                                        )                   {
     const result = await this.core().call({ operation: 'getCapabilities', payload: input })
     if (!result.ok) return this.reply(result)
-    return { ok: true, data: { ...result.data, clientId: this.state?.clientId, clientCapabilities: ['media-publish-video-input-v1', 'media-publish-local-file-v1'], runtime: this.runtime?.current, update: this.packages?.state } }
+    return { ok: true, data: { ...result.data, clientId: this.state?.clientId, clientCapabilities: ['media-publish-video-input-v1', 'media-publish-local-file-v1', 'media-publish-article-v1'], runtime: this.runtime?.current, update: this.packages?.state } }
   }
 
   async submit(input             )                   {
@@ -161,18 +161,27 @@ class MediaPublishHost {
     } else if (task.contentType === 'video') {
       if (!task.content?.video || !task.content.covers?.primary) throw new MediaClientError('INVALID_ARGUMENT', '发布任务缺少视频或主封面。')
       assets = [task.content.video, task.content.covers.primary, ...(task.content.covers.horizontal ? [task.content.covers.horizontal] : [])]
+    } else if (task.contentType === 'article') {
+      if (!task.content?.title || typeof task.content.title !== 'string') throw new MediaClientError('INVALID_ARGUMENT', '文章标题不能为空。')
+      if (!task.content?.content || typeof task.content.content !== 'string') throw new MediaClientError('INVALID_ARGUMENT', '文章内容不能为空。')
+      assets = Array.isArray(task.content.covers?.images) ? task.content.covers.images : []
     } else throw new MediaClientError('CONTENT_TYPE_UNSUPPORTED', '当前客户端暂不支持此发布类型。')
     for (const asset of assets) {
       const source = asset?.source                                                                                    ;
+      if (source?.kind === 'bytes' && task.contentType === 'article') {
+        continue
+      }
       if (source?.kind === 'file') {
-        if (typeof source.path !== 'string' || !this.isTrustedLocalFile(source.path)) {
+        if (typeof source.path !== 'string' || (!this.isTrustedLocalFile(source.path) && task.contentType !== 'article')) {
           throw new MediaClientError('ASSET_INVALID', '本地素材未获当前工作空间授权或路径无效。')
         }
         continue
       }
       let url     
-      try { url = new URL(source?.kind === 'url' && typeof source.url === 'string' ? source.url : '') } catch { throw new MediaClientError('ASSET_INVALID', '请使用服务端提供的已授权素材地址。') }
-      if (url.origin !== new URL(this.input.homeUrl).origin || url.username || url.password || source?.headers !== undefined) throw new MediaClientError('ASSET_INVALID', '素材来源未获当前工作空间授权。')
+      try { url = new URL(source?.kind === 'url' && typeof source.url === 'string' ? source.url : '') } catch { throw new MediaClientError('ASSET_INVALID', '素材地址格式无效。') }
+      if (task.contentType !== 'article') {
+        if (url.origin !== new URL(this.input.homeUrl).origin || url.username || url.password || source?.headers !== undefined) throw new MediaClientError('ASSET_INVALID', '素材来源未获当前工作空间授权。')
+      }
     }
   }
 
