@@ -58,3 +58,36 @@ test('功能包初始化失败退出后，能够切换到已校验的有效版�
     const recycle = path.join(os.tmpdir(), '媒体测试回收站'); await fs.mkdir(recycle, { recursive: true }); await fs.rename(directory, path.join(recycle, path.basename(directory)))
   }
 })
+
+test('本地同版本功能包缓存摘要与安装包内置版本不一致时，启动时使用内置包刷新缓存', async () => {
+  const fs = require('node:fs/promises'), path = require('node:path'), os = require('node:os'), crypto = require('node:crypto')
+  const { MediaNodePackages } = require('../media-publish-packages')
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'media-packages-refresh-'))
+  const cacheDir = path.join(root, 'packages')
+  const bundledDir = path.join(root, 'bundled')
+  const makeRelease = async (dir, code, version = '0.4.4') => {
+    const buf = Buffer.from(code, 'utf8')
+    const sha256 = crypto.createHash('sha256').update(buf).digest('hex')
+    const manifest = { format: 'media-platform-node-release/1', version, apiVersion: 'media-platform-api/1', runtime: { kind: 'node', minVersion: '22.0.0' }, entry: { file: 'index.cjs', sha256, bytes: buf.length } }
+    await fs.mkdir(dir, { recursive: true })
+    await fs.writeFile(path.join(dir, 'index.cjs'), buf)
+    await fs.writeFile(path.join(dir, 'node-manifest.json'), JSON.stringify(manifest))
+    return manifest
+  }
+  try {
+    const oldManifest = await makeRelease(path.join(cacheDir, 'temp'), 'module.exports = { tag: "old" };')
+    const oldDirName = `${oldManifest.version}-${oldManifest.entry.sha256.slice(0, 12)}`
+    await fs.rename(path.join(cacheDir, 'temp'), path.join(cacheDir, oldDirName))
+    await fs.writeFile(path.join(cacheDir, 'current.json'), JSON.stringify({ release: oldDirName }))
+    const bundledManifest = await makeRelease(bundledDir, 'module.exports = { tag: "new" };')
+    const used = []
+    const runtime = { async useRelease(input) { used.push(input.manifest.entry.sha256); this.current = input.manifest } }
+    const packages = new MediaNodePackages({ directory: cacheDir, bundledDirectory: bundledDir, url: '', channel: 'dev', runtime })
+    await packages.initialize()
+    assert.deepEqual(used, [oldManifest.entry.sha256, bundledManifest.entry.sha256])
+    const currentPointer = JSON.parse(await fs.readFile(path.join(cacheDir, 'current.json'), 'utf8'))
+    assert.equal(currentPointer.release, `${bundledManifest.version}-${bundledManifest.entry.sha256.slice(0, 12)}`)
+  } finally {
+    const recycle = path.join(os.tmpdir(), '媒体测试回收站'); await fs.mkdir(recycle, { recursive: true }); await fs.rename(root, path.join(recycle, path.basename(root)))
+  }
+})

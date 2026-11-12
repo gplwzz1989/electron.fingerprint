@@ -51,7 +51,8 @@ class MediaNodePackages {
     }
     try {
       const manifest = this.manifest(JSON.parse(await fs.readFile(path.join(this.bundledDirectory, 'node-manifest.json'), 'utf8')))
-      if (!this.release || newerVersion(manifest.version, this.release.manifest.version)) await this.install({ manifest, read: file => fs.readFile(path.join(this.bundledDirectory, file)) })
+      const sameVersionChanged = Boolean(this.release && manifest.version === this.release.manifest.version && manifest.entry.sha256 !== this.release.manifest.entry.sha256)
+      if (!this.release || newerVersion(manifest.version, this.release.manifest.version) || sameVersionChanged) await this.install({ manifest, read: file => fs.readFile(path.join(this.bundledDirectory, file)) })
     } catch {
       // 已校验缓存继续可用，启动检查会尝试独立发布源。
     }
