@@ -37,8 +37,10 @@ contextBridge.exposeInMainWorld('desktopBridge', {
   platform: {
     getStatus: req => ipcRenderer.invoke('platform:get-status-v2', req || {}),
     startAuth: req => ipcRenderer.invoke('platform:start-auth-v2', req || {}),
-    cancelAuth: req => ipcRenderer.invoke('platform:cancel-auth-v2', req || {})
+    cancelAuth: req => ipcRenderer.invoke('platform:cancel-auth-v2', req || {}),
+    checkAlive: req => ipcRenderer.invoke('platform:check-alive-v2', req || {})
   },
+  checkAccountAlive: req => ipcRenderer.invoke('platform:check-alive-v2', req || {}),
   events: {
     on: (eventName, callback) => {
       if (typeof callback !== 'function') return () => {}

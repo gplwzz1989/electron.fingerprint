@@ -737,10 +737,30 @@ function registerIpc () {
       return createErrorEnvelope(err.code || 'PLATFORM_AUTH_CANCEL_ERROR', err.message || '取消平台授权失败。', null, req?.traceId)
     }
   })
-  for (const action of ['status', 'start', 'poll', 'cancel']) handle(`platform:${action}`, async (event, input) => {
+  handle('platform:check-alive-v2', async (event, req) => {
+    try {
+      assertTrusted(event)
+      ensureObjectRequest(req, 'platform.checkAlive')
+      if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new ProfileValidationError('只有固定首页可以调用平台能力。')
+      platformRuntime ||= new PlatformRuntime(process.env.FP_PLATFORM_RUNTIME_DIR || path.join(process.resourcesPath, 'platform-runtime'))
+      const { runtime } = await platformRuntime.load()
+      if (typeof runtime.checkAccountAlive !== 'function') {
+        return { code: -2, msg: '平台能力包未提供检测接口，请升级平台能力包。', data: -2 }
+      }
+      return await runtime.checkAccountAlive(req)
+    } catch (err) {
+      return { code: -4, msg: err.message || '账号授权检测异常', data: -4 }
+    }
+  })
+  for (const action of ['status', 'start', 'poll', 'cancel', 'check-alive']) handle(`platform:${action}`, async (event, input) => {
     if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new ProfileValidationError('只有固定首页可以调用平台能力。')
     platformRuntime ||= new PlatformRuntime(process.env.FP_PLATFORM_RUNTIME_DIR || path.join(process.resourcesPath, 'platform-runtime'))
     try {
+      if (action === 'check-alive') {
+        const { runtime } = await platformRuntime.load()
+        if (typeof runtime.checkAccountAlive !== 'function') return { code: -2, msg: '平台能力包未提供检测接口', data: -2 }
+        return await runtime.checkAccountAlive(input)
+      }
       if (action === 'status') { const { manifest } = await platformRuntime.load(); return { ok: true, version: manifest.version, protocol: 'platform-runtime-v3', capabilities: ['session-document-v1', 'session-account-info-v1'], update: platformPackages?.state } }
       if (action === 'poll' || action === 'cancel') return { ok: true, ...await platformRuntime.poll(event.sender, input?.id, action === 'cancel') }
       sessionObserver ||= new SessionObserver(tabBrowser)

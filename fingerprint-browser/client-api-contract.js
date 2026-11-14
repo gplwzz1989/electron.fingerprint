@@ -17,7 +17,7 @@ const desktopBridge = {
   tabsListV2: 'tabs:list-v2', tabsSelectV2: 'tabs:select-v2', tabsCloseV2: 'tabs:close-v2', tabsNavigateV2: 'tabs:navigate-v2', tabsCreateV2: 'tabs:create-v2', tabsOpenDevTools: 'tabs:open-devtools', tabsDashboardV2: 'tabs:dashboard-v2',
   environmentsListV2: 'environments:list-v2', environmentsPrepareLaunchV2: 'environments:prepare-launch-v2', environmentsLaunchV2: 'environments:launch-v2', environmentsCloseV2: 'environments:close-v2', environmentsRemoveV2: 'environments:remove-v2', environmentsUpdateV2: 'environments:update-v2',
   tasksExecuteV2: 'tasks:execute-v2', tasksQueryV2: 'tasks:query-v2', tasksCancelV2: 'tasks:cancel-v2',
-  platformGetStatusV2: 'platform:get-status-v2', platformStartAuthV2: 'platform:start-auth-v2', platformCancelAuthV2: 'platform:cancel-auth-v2'
+  platformGetStatusV2: 'platform:get-status-v2', platformStartAuthV2: 'platform:start-auth-v2', platformCancelAuthV2: 'platform:cancel-auth-v2', platformCheckAliveV2: 'platform:check-alive-v2', checkAccountAlive: 'platform:check-alive-v2'
 }
 const bridgeContract = { browserApi, desktopBridge }
 const businessChannels = new Set([...Object.values(browserApi), ...Object.values(desktopBridge)])

@@ -7,7 +7,7 @@ const {
   createResponseEnvelope,
   createErrorEnvelope
 } = require('../protocol-envelope')
-const { businessChannels } = require('../client-api-contract')
+const { businessChannels, bridgeContract } = require('../client-api-contract')
 const { toEnvelope } = require('../task-gateway')
 
 test('阶段四任务与平台授权契约白名单：包含 tasks:*-v2 与 platform:*-v2 独立通道', () => {
@@ -17,6 +17,9 @@ test('阶段四任务与平台授权契约白名单：包含 tasks:*-v2 与 plat
   assert.ok(businessChannels.has('platform:get-status-v2'), '应当包含 platform:get-status-v2')
   assert.ok(businessChannels.has('platform:start-auth-v2'), '应当包含 platform:start-auth-v2')
   assert.ok(businessChannels.has('platform:cancel-auth-v2'), '应当包含 platform:cancel-auth-v2')
+  assert.ok(businessChannels.has('platform:check-alive-v2'), '应当包含 platform:check-alive-v2')
+  assert.equal(bridgeContract.desktopBridge.platformCheckAliveV2, 'platform:check-alive-v2')
+  assert.equal(bridgeContract.desktopBridge.checkAccountAlive, 'platform:check-alive-v2')
 })
 
 test('阶段四任务与平台授权参数强制对象化：基础类型直接拦截', () => {
