@@ -937,9 +937,21 @@ function registerIpc () {
             }
             contents.debugger.on('message', onDebuggerMessage)
             const refresh = () => {
-              if (contents.isDestroyed() || tab.hasPushedAuthUpdate || !platformDef.identityRequest) return
+              if (contents.isDestroyed() || tab.hasPushedAuthUpdate) return
               try { if (!platformDef.origins.includes(new URL(contents.getURL()).origin)) return } catch { return }
-              void contents.executeJavaScript('fetch(' + JSON.stringify(platformDef.identityRequest) + ', { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) }).then(() => true).catch(() => false)').catch(() => {})
+              let reqScript = null
+              if (platformDef.identityRequest) {
+                reqScript = 'fetch(' + JSON.stringify(platformDef.identityRequest) + ', { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) }).then(() => true).catch(() => false)'
+              } else if (platformKey === 'kuaishou') {
+                reqScript = 'fetch("https://cp.kuaishou.com/creator/pc/home/userInfo", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include", cache: "no-store", body: "{}", signal: AbortSignal.timeout(15000) }).then(() => true).catch(() => false)'
+              } else if (platformKey === 'shipinhao') {
+                reqScript = 'fetch("https://channels.weixin.qq.com/cgi-bin/mmfinderassistant-bin/auth/auth_data", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include", cache: "no-store", body: JSON.stringify({ timestamp: String(Date.now()), _log_finder_uin: "", _log_finder_id: "", rawKeyBuff: null, pluginSessionId: null, scene: 7, reqScene: 7 }), signal: AbortSignal.timeout(15000) }).then(() => true).catch(() => false)'
+              } else if (platformKey === 'douyin') {
+                reqScript = 'fetch("https://creator.douyin.com/media/user/info", { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) }).then(() => true).catch(() => false)'
+              }
+              if (reqScript) {
+                void contents.executeJavaScript(reqScript).catch(() => {})
+              }
             }
             contents.on('did-finish-load', refresh)
             contents.once('destroyed', () => contents.removeListener('did-finish-load', refresh))
@@ -1286,9 +1298,34 @@ function registerIpc () {
           identity = account.identity
         }
         // 文档身份每次保存前重新读取，避免沿用上次登录身份而覆盖切换后的账号会话。
-        if (definition.documentPaths?.length && definition.identityRequest) {
-          const response = await contents.executeJavaScript('(async () => { const response = await fetch(' + JSON.stringify(definition.identityRequest) + ', { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) }); return { url: response.url, status: response.status, body: await response.text() } })()')
-          identity = response?.status >= 200 && response.status < 300 && response.body?.length <= 2 * 1024 * 1024 ? rpa.identity(definition.key, response.body, response.url) : null
+        // 身份主动核验保底：若未通过监听抓到身份，主动在页面同源上下文内拉取一次，彻底消除首次网络监听的时序竞争
+        if (!identity?.platformUserId) {
+          try {
+            let activeFetchScript = null
+            if (definition.identityRequest) {
+              const isDoc = Boolean(definition.documentPaths?.length)
+              activeFetchScript = '(async () => { try { const r = await fetch(' + JSON.stringify(definition.identityRequest) + ', { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) }); return { url: r.url, status: r.status, body: await ' + (isDoc ? 'r.text()' : 'r.json()') + ' } } catch(e) { return null } })()'
+            } else if (definition.key === 'kuaishou') {
+              activeFetchScript = '(async () => { try { const r = await fetch("https://cp.kuaishou.com/creator/pc/home/userInfo", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include", cache: "no-store", body: "{}" }); return { url: r.url, status: r.status, body: await r.json() } } catch(e) { return null } })()'
+            } else if (definition.key === 'shipinhao') {
+              activeFetchScript = '(async () => { try { const r = await fetch("https://channels.weixin.qq.com/cgi-bin/mmfinderassistant-bin/auth/auth_data", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include", cache: "no-store", body: JSON.stringify({ timestamp: String(Date.now()), _log_finder_uin: "", _log_finder_id: "", rawKeyBuff: null, pluginSessionId: null, scene: 7, reqScene: 7 }) }); return { url: r.url, status: r.status, body: await r.json() } } catch(e) { return null } })()'
+            } else if (definition.key === 'douyin') {
+              activeFetchScript = '(async () => { try { const r = await fetch("https://creator.douyin.com/media/user/info", { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) }); return { url: r.url, status: r.status, body: await r.json() } } catch(e) { return null } })()'
+            }
+            if (activeFetchScript) {
+              const res = await contents.executeJavaScript(activeFetchScript)
+              if (res?.body) {
+                let body = res.body
+                if (typeof body === 'string' && !definition.documentPaths?.length) {
+                  try { body = JSON.parse(body) } catch {}
+                }
+                const idn = rpa.identity(definition.key, body, res.url)
+                if (idn?.platformUserId) identity = idn
+              }
+            }
+          } catch (e) {
+            console.warn('[身份主动核验保底异常]', e?.message || e)
+          }
         }
         if (!identity?.platformUserId) throw new ProfileValidationError('尚未确认当前登录账号，请等待平台登录完成后重试。')
         if (tab.authConfig?.expectedUserId && identity.platformUserId !== tab.authConfig.expectedUserId) throw new ProfileValidationError('当前登录账号与原账号不一致，未更新登录信息。')
