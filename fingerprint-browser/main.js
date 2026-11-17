@@ -1056,10 +1056,15 @@ function registerIpc () {
         const tabIds = tabBrowser.tabIdsForEnvironment(existing.id)
         if (tabIds.length) {
           const activeTab = tabBrowser.getTab?.(tabIds[0])
-          if (activeTab && !isWebsiteAccount && (decrypted.platformKey || decrypted.platform) && !activeTab.authConfig?.accountId) {
-            activeTab.authType = 'platform'
-            activeTab.authConfig = { type: 'platform', accountId: decrypted.id, platformKey: decrypted.platformKey || decrypted.platform, expectedUserId: decrypted.platformUserId || '' }
-            attachAccountSessionObserver(activeTab.id, activeTab.authConfig)
+          if (activeTab && !isWebsiteAccount && (decrypted.platformKey || decrypted.platform)) {
+            const nextExpected = decrypted.platformUserId || ''
+            const nextAccountId = decrypted.id
+            if (activeTab.authConfig?.accountId !== nextAccountId || activeTab.authConfig?.expectedUserId !== nextExpected || !activeTab.authConfig) {
+              activeTab.authType = 'platform'
+              activeTab.hasPushedAuthUpdate = false
+              activeTab.authConfig = { type: 'platform', accountId: nextAccountId, platformKey: decrypted.platformKey || decrypted.platform, expectedUserId: nextExpected }
+              attachAccountSessionObserver(activeTab.id, activeTab.authConfig)
+            }
           }
           if (activeTab && profile.name) {
             activeTab.pinnedTitle = String(profile.name).trim()
@@ -1293,9 +1298,16 @@ function registerIpc () {
         if (!definition) throw new ProfileValidationError('客户端能力包不支持此平台。')
         if (!definition.origins.includes(new URL(currentUrl).origin)) throw new ProfileValidationError('请返回账号所属平台后再保存登录信息。')
         if (definition.accountInfo) {
-          const account = await platformRuntime.getAccountInfo({ platformKey: definition.key, contents, storage })
-          if (!account.ok) throw new Error(account.error)
-          identity = account.identity
+          try {
+            const account = await platformRuntime.getAccountInfo({ platformKey: definition.key, contents, storage })
+            if (account?.ok && account.identity?.platformUserId) {
+              identity = account.identity
+            } else if (!account?.ok) {
+              console.warn('[获取账号信息未通过]', account?.error)
+            }
+          } catch (e) {
+            console.warn('[调用getAccountInfo异常]', e?.message || e)
+          }
         }
         // 文档身份每次保存前重新读取，避免沿用上次登录身份而覆盖切换后的账号会话。
         // 身份主动核验保底：若未通过监听抓到身份，主动在页面同源上下文内拉取一次，彻底消除首次网络监听的时序竞争

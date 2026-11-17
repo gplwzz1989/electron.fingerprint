@@ -11,10 +11,14 @@ async function readAccountSession (contents, origins, storage = {}) {
   const cookies = (await contents.session.cookies.get({})).filter(cookie => cookie && typeof cookie.name === 'string' && cookie.name.trim().length > 0 && typeof cookie.domain === 'string' && domains.some(host => host === cookie.domain.replace(/^\./, '') || host.endsWith('.' + cookie.domain.replace(/^\./, ''))))
   return {
     cookies, storage,
-    request: async ({ url, headers, signal }) => {
+    request: async ({ url, method = 'GET', headers, body, signal }) => {
       if (contents.isDestroyed() || !origins.includes(new URL(url).origin)) throw new Error('账号信息请求来源无效。')
       // 使用授权标签的 Session 发请求，保留代理出口和平台写入的新 Cookie。
-      const response = await contents.session.fetch(url, { method: 'GET', headers, signal, redirect: 'manual' })
+      const options = { method, headers, signal, redirect: 'manual' }
+      if (body !== undefined && body !== null && method !== 'GET' && method !== 'HEAD') {
+        options.body = body
+      }
+      const response = await contents.session.fetch(url, options)
       if (response.status >= 300 && response.status < 400) return { url: new URL(response.headers.get('location') || url, url).href, status: response.status, body: '' }
       if (Number(response.headers.get('content-length')) > 2 * 1024 * 1024) throw new Error('账号信息响应过大。')
       const reader = response.body?.getReader(); const decoder = new TextDecoder(); let body = ''; let size = 0
