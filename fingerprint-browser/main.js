@@ -943,7 +943,7 @@ function registerIpc () {
               if (platformDef.identityRequest) {
                 reqScript = 'fetch(' + JSON.stringify(platformDef.identityRequest) + ', { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) }).then(() => true).catch(() => false)'
               } else if (platformKey === 'kuaishou') {
-                reqScript = 'fetch("https://cp.kuaishou.com/creator/pc/home/userInfo", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include", cache: "no-store", body: "{}", signal: AbortSignal.timeout(15000) }).then(() => true).catch(() => false)'
+                reqScript = 'fetch("https://cp.kuaishou.com/rest/cp/creator/pc/home/userInfo", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include", cache: "no-store", body: "{}", signal: AbortSignal.timeout(15000) }).then(() => true).catch(() => false)'
               } else if (platformKey === 'shipinhao') {
                 reqScript = 'fetch("https://channels.weixin.qq.com/cgi-bin/mmfinderassistant-bin/auth/auth_data", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include", cache: "no-store", body: JSON.stringify({ timestamp: String(Date.now()), _log_finder_uin: "", _log_finder_id: "", rawKeyBuff: null, pluginSessionId: null, scene: 7, reqScene: 7 }), signal: AbortSignal.timeout(15000) }).then(() => true).catch(() => false)'
               } else if (platformKey === 'douyin') {
@@ -1318,7 +1318,7 @@ function registerIpc () {
               const isDoc = Boolean(definition.documentPaths?.length)
               activeFetchScript = '(async () => { try { const r = await fetch(' + JSON.stringify(definition.identityRequest) + ', { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) }); return { url: r.url, status: r.status, body: await ' + (isDoc ? 'r.text()' : 'r.json()') + ' } } catch(e) { return null } })()'
             } else if (definition.key === 'kuaishou') {
-              activeFetchScript = '(async () => { try { const r = await fetch("https://cp.kuaishou.com/creator/pc/home/userInfo", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include", cache: "no-store", body: "{}" }); return { url: r.url, status: r.status, body: await r.json() } } catch(e) { return null } })()'
+              activeFetchScript = '(async () => { try { const r = await fetch("https://cp.kuaishou.com/rest/cp/creator/pc/home/userInfo", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include", cache: "no-store", body: "{}" }); return { url: r.url, status: r.status, body: await r.json() } } catch(e) { return null } })()'
             } else if (definition.key === 'shipinhao') {
               activeFetchScript = '(async () => { try { const r = await fetch("https://channels.weixin.qq.com/cgi-bin/mmfinderassistant-bin/auth/auth_data", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include", cache: "no-store", body: JSON.stringify({ timestamp: String(Date.now()), _log_finder_uin: "", _log_finder_id: "", rawKeyBuff: null, pluginSessionId: null, scene: 7, reqScene: 7 }) }); return { url: r.url, status: r.status, body: await r.json() } } catch(e) { return null } })()'
             } else if (definition.key === 'douyin') {
