@@ -9,14 +9,21 @@ async function readAccountSession (contents, origins, storage = {}) {
   await contents.session.cookies.flushStore()
   const domains = origins.map(origin => new URL(origin).hostname)
   const cookies = (await contents.session.cookies.get({})).filter(cookie => cookie && typeof cookie.name === 'string' && cookie.name.trim().length > 0 && typeof cookie.domain === 'string' && domains.some(host => host === cookie.domain.replace(/^\./, '') || host.endsWith('.' + cookie.domain.replace(/^\./, ''))))
+  let url = ''
+  if (!contents.isDestroyed()) {
+    try {
+      const current = new URL(contents.getURL())
+      if (origins.includes(current.origin)) url = current.href
+    } catch {}
+  }
   return {
-    cookies, storage,
-    request: async ({ url, method = 'GET', headers, body, signal }) => {
+    cookies, storage, url,
+    request: async ({ url, method = 'GET', headers, body: requestBody, signal }) => {
       if (contents.isDestroyed() || !origins.includes(new URL(url).origin)) throw new Error('账号信息请求来源无效。')
       // 使用授权标签的 Session 发请求，保留代理出口和平台写入的新 Cookie。
       const options = { method, headers, signal, redirect: 'manual' }
-      if (body !== undefined && body !== null && method !== 'GET' && method !== 'HEAD') {
-        options.body = body
+      if (requestBody !== undefined && requestBody !== null && method !== 'GET' && method !== 'HEAD') {
+        options.body = requestBody
       }
       const response = await contents.session.fetch(url, options)
       if (response.status >= 300 && response.status < 400) return { url: new URL(response.headers.get('location') || url, url).href, status: response.status, body: '' }

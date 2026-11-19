@@ -30,7 +30,7 @@ class PlatformRuntime {
     const rpaBytes = await fs.readFile(rpaFile)
     if (crypto.createHash('sha256').update(rpaBytes).digest('hex') !== rpaEntry.sha256) throw new ProfileValidationError('RPA 能力完整性校验失败。')
     const rpaModule = { exports: {} }
-    const rpaContext = vm.createContext({ module: rpaModule, exports: rpaModule.exports, window: {} }, { codeGeneration: { strings: false, wasm: false } })
+    const rpaContext = vm.createContext({ module: rpaModule, exports: rpaModule.exports, window: {}, URL }, { codeGeneration: { strings: false, wasm: false } })
     new vm.Script(rpaBytes.toString('utf8'), { filename: rpaEntry.file }).runInContext(rpaContext, { timeout: 1000 })
     const rpa = rpaContext.window.MediaRpa || rpaModule.exports
     if (!rpa || typeof rpa.identity !== 'function' || !Array.isArray(runtime.catalog)) throw new ProfileValidationError('平台或 RPA 能力接口不兼容。')

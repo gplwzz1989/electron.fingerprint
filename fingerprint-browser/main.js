@@ -903,16 +903,16 @@ function registerIpc () {
               if (tab.hasPushedAuthUpdate || contents.isDestroyed()) return
               try {
                 if (method === 'Network.responseReceived' && platformDef.origins.includes(new URL(data.response.url).origin) && (responsePaths.some(p => new URL(data.response.url).pathname.includes(p)) || platformDef.documentPaths?.includes(new URL(data.response.url).pathname))) {
+                  const reqUrl = data.response.url
                   if (platformDef.accountInfo) {
                     if (queryingAccount || data.response.status < 200 || data.response.status >= 300) return
                     queryingAccount = true
                     try {
                       const account = await platformRuntime.getAccountInfo({ platformKey, contents })
-                      if (account.ok) { tab.authConfig = { ...(tab.authConfig || {}), detectedIdentity: account.identity }; await triggerSave() }
+                      if (account.ok) { tab.authConfig = { ...(tab.authConfig || {}), detectedIdentity: account.identity }; await triggerSave(); return }
                     } finally { queryingAccount = false }
-                    return
                   }
-                  pendingRequests.set(data.requestId, { url: data.response.url, status: data.response.status })
+                  pendingRequests.set(data.requestId, { url: reqUrl, status: data.response.status })
                 } else if (method === 'Network.loadingFailed') {
                   pendingRequests.delete(data.requestId)
                 } else if (method === 'Network.loadingFinished' && pendingRequests.has(data.requestId)) {
@@ -938,7 +938,8 @@ function registerIpc () {
             contents.debugger.on('message', onDebuggerMessage)
             const refresh = () => {
               if (contents.isDestroyed() || tab.hasPushedAuthUpdate) return
-              try { if (!platformDef.origins.includes(new URL(contents.getURL()).origin)) return } catch { return }
+              const pageUrl = contents.getURL()
+              try { if (!platformDef.origins.includes(new URL(pageUrl).origin)) return } catch { return }
               let reqScript = null
               if (platformDef.identityRequest) {
                 reqScript = 'fetch(' + JSON.stringify(platformDef.identityRequest) + ', { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) }).then(() => true).catch(() => false)'
@@ -1289,9 +1290,6 @@ function registerIpc () {
           cookies = await contents.session.cookies.get({})
         }
 
-        if (!identity?.platformUserId && tab.authConfig?.detectedIdentity) {
-          identity = tab.authConfig.detectedIdentity
-        }
         platformRuntime ||= new PlatformRuntime(process.env.FP_PLATFORM_RUNTIME_DIR || path.join(process.resourcesPath, 'platform-runtime'))
         const { runtime, rpa } = await platformRuntime.load()
         const definition = runtime.catalog.find(item => item.key === (tab.authConfig?.task?.platformKey || tab.authConfig?.platformKey))
@@ -1303,9 +1301,10 @@ function registerIpc () {
             if (account?.ok && account.identity?.platformUserId) {
               identity = account.identity
             } else if (!account?.ok) {
-              console.warn('[获取账号信息未通过]', account?.error)
+              if (manual) throw new Error(account?.error || '账号信息核验未通过')
             }
           } catch (e) {
+            if (manual) throw e
             console.warn('[调用getAccountInfo异常]', e?.message || e)
           }
         }
@@ -1316,13 +1315,13 @@ function registerIpc () {
             let activeFetchScript = null
             if (definition.identityRequest) {
               const isDoc = Boolean(definition.documentPaths?.length)
-              activeFetchScript = '(async () => { try { const r = await fetch(' + JSON.stringify(definition.identityRequest) + ', { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) }); return { url: r.url, status: r.status, body: await ' + (isDoc ? 'r.text()' : 'r.json()') + ' } } catch(e) { return null } })()'
+              activeFetchScript = '(async () => { try { const response = await fetch(' + JSON.stringify(definition.identityRequest) + ', { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) }); return { url: response.url, status: response.status, body: await ' + (isDoc ? 'response.text()' : 'response.json()') + ' } } catch(e) { return null } })()'
             } else if (definition.key === 'kuaishou') {
-              activeFetchScript = '(async () => { try { const r = await fetch("https://cp.kuaishou.com/rest/cp/creator/pc/home/userInfo", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include", cache: "no-store", body: "{}" }); return { url: r.url, status: r.status, body: await r.json() } } catch(e) { return null } })()'
+              activeFetchScript = '(async () => { try { const response = await fetch("https://cp.kuaishou.com/rest/cp/creator/pc/home/userInfo", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include", cache: "no-store", body: "{}" }); return { url: response.url, status: response.status, body: await response.json() } } catch(e) { return null } })()'
             } else if (definition.key === 'shipinhao') {
-              activeFetchScript = '(async () => { try { const r = await fetch("https://channels.weixin.qq.com/cgi-bin/mmfinderassistant-bin/auth/auth_data", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include", cache: "no-store", body: JSON.stringify({ timestamp: String(Date.now()), _log_finder_uin: "", _log_finder_id: "", rawKeyBuff: null, pluginSessionId: null, scene: 7, reqScene: 7 }) }); return { url: r.url, status: r.status, body: await r.json() } } catch(e) { return null } })()'
+              activeFetchScript = '(async () => { try { const response = await fetch("https://channels.weixin.qq.com/cgi-bin/mmfinderassistant-bin/auth/auth_data", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include", cache: "no-store", body: JSON.stringify({ timestamp: String(Date.now()), _log_finder_uin: "", _log_finder_id: "", rawKeyBuff: null, pluginSessionId: null, scene: 7, reqScene: 7 }) }); return { url: response.url, status: response.status, body: await response.json() } } catch(e) { return null } })()'
             } else if (definition.key === 'douyin') {
-              activeFetchScript = '(async () => { try { const r = await fetch("https://creator.douyin.com/media/user/info", { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) }); return { url: r.url, status: r.status, body: await r.json() } } catch(e) { return null } })()'
+              activeFetchScript = '(async () => { try { const response = await fetch("https://creator.douyin.com/media/user/info", { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) }); return { url: response.url, status: response.status, body: await response.json() } } catch(e) { return null } })()'
             }
             if (activeFetchScript) {
               const res = await contents.executeJavaScript(activeFetchScript)

@@ -185,6 +185,7 @@ test('账号接口核验模式在命中 URL 时提供元信息，不依赖响应
 
 test('账号查询仅在受信内部读取当前 Session Cookie，并沿用该 Session 的网络请求', async () => {
   const state = fixture(); let requests = 0
+  state.contents.getURL = () => 'https://example.com/account'
   state.contents.session.cookies.get = async () => [{ name: 'session', value: 'isolated-secret', domain: '.example.com' }, { name: 'other', value: 'excluded', domain: '.other.test' }]
   state.contents.session.fetch = async url => { requests++; assert.equal(url, 'https://example.com/account'); return new Response('账号核验响应') }
   const { id } = await state.observer.open(state.owner, state.input)
@@ -192,6 +193,7 @@ test('账号查询仅在受信内部读取当前 Session Cookie，并沿用该 S
   assert(!JSON.stringify(metadata).includes('isolated-secret'))
   const account = await state.observer.accountSession(state.owner, { id })
   assert.equal(account.cookies.length, 1)
+  assert.equal(account.url, 'https://example.com/account')
   assert.equal((await account.request({ url: 'https://example.com/account', headers: {} })).body, '账号核验响应')
   await assert.rejects(account.request({ url: 'https://other.test/account', headers: {} }), /来源无效/)
   assert.equal(requests, 1)
