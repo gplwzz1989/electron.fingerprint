@@ -990,6 +990,49 @@ function registerIpc () {
     }
   })
   handle('application:prepare-launch', async (event, payload) => ({ ok: true, ...encryptedLaunchRequests.prepare(event.sender, payload) }))
+  handle('ai-create:generate', async (event, input) => {
+    if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以调用创作功能。')
+    if (!mediaPublishHost?.available) throw new MediaClientError('CAPABILITY_UNAVAILABLE', '创作能力尚未就绪。')
+    if (!['text', 'image', 'music'].includes(input?.kind) || typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 10000) throw new MediaClientError('INVALID_INPUT', '请输入一万字以内的创作要求。')
+    const { profile } = encryptedLaunchRequests.consume(event.sender, input)
+    let url
+    try { url = new URL(profile.url) } catch {}
+    if (url?.protocol !== 'https:' || url.port || !['doubao.com', 'www.doubao.com'].includes(url.hostname) || !Array.isArray(profile.session?.cookies)) throw new MediaClientError('INVALID_INPUT', '请选择已保存登录状态的豆包账号。')
+    const now = Date.now() / 1000
+    const cookie = profile.session.cookies.filter(item => {
+      const domain = String(item.domain || '').toLowerCase()
+      const target = 'www.doubao.com'
+      const path = item.path || '/'
+      return (domain.replace(/^\./, '') === target || (domain === '.doubao.com' && item.hostOnly !== true) || (domain === 'doubao.com' && item.hostOnly === false)) &&
+        (!item.expirationDate || item.expirationDate > now) &&
+        (path === '/' || '/chat/completion' === path || '/chat/completion'.startsWith(path.endsWith('/') ? path : path + '/')) &&
+        typeof item.name === 'string' && /^[\w!#$%&'*+.^|~-]+$/.test(item.name) &&
+        typeof item.value === 'string' && !/[;\r\n]/.test(item.value)
+    }).sort((a, b) => (b.path?.length || 0) - (a.path?.length || 0)).map(item => item.name + '=' + item.value).join('; ')
+    if (!cookie) throw new MediaClientError('AUTH_EXPIRED', '豆包登录状态为空，请重新授权。')
+    return await mediaPublishHost.generateAi({ kind: input.kind, prompt: input.prompt, cookie })
+  })
+  handle('ai-create:image', async (event, input) => {
+    if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以导入创作图片。')
+    const url = new URL(input?.url)
+    if (url.protocol !== 'https:' || url.port || url.username || url.password || !/^p\d+-flow-imagex-sign\.byteimg\.com$/.test(url.hostname) || !/^\/tos-cn-[\w-]+\/rc_gen_image\//.test(url.pathname)) throw new MediaClientError('INVALID_INPUT', '图片地址无效。')
+    const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(30000) })
+    const mime = response.headers.get('content-type')?.split(';')[0]
+    if (!response.ok || !['image/png', 'image/jpeg', 'image/webp'].includes(mime) || !response.body) throw new MediaClientError('INVALID_INPUT', '无法读取生成图片，请检查图片是否过期。')
+    const reader = response.body.getReader()
+    const chunks = []
+    let size = 0
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        size += value.byteLength
+        if (size > 20 * 1024 * 1024) throw new MediaClientError('INVALID_INPUT', '生成图片超过二十兆字节。')
+        chunks.push(value)
+      }
+    } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
+    return { ok: true, data: { mime, bytes: new Uint8Array(Buffer.concat(chunks)) } }
+  })
   async function executeLaunchEncrypted (event, payload) {
     try {
       assertTrusted(event)

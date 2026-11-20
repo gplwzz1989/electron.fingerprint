@@ -9,7 +9,7 @@ const browserApi = {
 }
 const desktopBridge = {
   allowLocalMedia: 'media-publish:allow-local-media',
-  mediaPublishCapabilities: 'media-publish:capabilities', submitMediaPublish: 'media-publish:submit', queryMediaPublishOptions: 'media-publish:options', readMediaPublish: 'media-publish:read', cancelMediaPublish: 'media-publish:cancel', resumeMediaPublish: 'media-publish:resume',
+  mediaPublishCapabilities: 'media-publish:capabilities', submitMediaPublish: 'media-publish:submit', queryMediaPublishOptions: 'media-publish:options', readMediaPublish: 'media-publish:read', cancelMediaPublish: 'media-publish:cancel', resumeMediaPublish: 'media-publish:resume', generateDoubao: 'ai-create:generate', readDoubaoImage: 'ai-create:image',
   platformStatus: 'platform:status', startPlatformTask: 'platform:start', pollPlatformTask: 'platform:poll', cancelPlatformTask: 'platform:cancel',
   executeTask: 'task:execute', queryTask: 'task:query', cancelTask: 'task:cancel',
   observeSession: 'session:open', readSession: 'session:read', captureSession: 'session:capture', closeSession: 'session:close', runtime: 'application:runtime', prepareLaunch: 'application:prepare-launch', launchEncrypted: 'application:launch-encrypted', tabs: 'tabs:list', selectTab: 'tabs:select', closeTab: 'tabs:close', dashboard: 'tabs:dashboard', navigate: 'tabs:navigate', createTab: 'tabs:create-managed', openAuthTab: 'tabs:open-auth', setTabCapabilities: 'tabs:set-capabilities', requestLocalApi: 'automation:request', updateStatus: 'updates:status', checkUpdates: 'updates:check', installUpdate: 'updates:install',

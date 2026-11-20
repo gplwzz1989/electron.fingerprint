@@ -95,6 +95,8 @@ contextBridge.exposeInMainWorld('desktopBridge', {
   mediaPublishCapabilities: input => ipcRenderer.invoke('media-publish:capabilities', input || {}),
   submitMediaPublish: input => ipcRenderer.invoke('media-publish:submit', input),
   queryMediaPublishOptions: input => ipcRenderer.invoke('media-publish:options', input),
+  generateDoubao: input => ipcRenderer.invoke('ai-create:generate', input),
+  readDoubaoImage: input => ipcRenderer.invoke('ai-create:image', input),
   readMediaPublish: input => ipcRenderer.invoke('media-publish:read', input),
   cancelMediaPublish: input => ipcRenderer.invoke('media-publish:cancel', input),
   resumeMediaPublish: input => ipcRenderer.invoke('media-publish:resume', input),

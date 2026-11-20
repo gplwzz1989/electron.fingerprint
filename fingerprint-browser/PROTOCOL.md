@@ -61,6 +61,8 @@
 | --- | --- |
 | `mediaPublishCapabilities({contentType?,platformKey?,context?})` | 返回包内能力、clientId、当前包与更新状态 |
 | `submitMediaPublish({protocol:'client-media/1',requestId,items:[{dispatchId,task}]})` | 接收 SaaS 服务端组装的完整 `PublishTaskV1`，转交包的 submitPublish |
+| `generateDoubao({requestId,envelope,kind,prompt})` | 固定首页使用账户启动接口签发的一次性加密信封调用豆包创作。桌面解封后仅向独立能力进程传入豆包 Cookie，返回生成结果。 |
+| `readDoubaoImage({url})` | 固定首页读取豆包生成图片，桌面校验 CDN 来源及媒体类型，并限制为 20 MB。SaaS 通过既有发布素材接口保存。 |
 | `queryMediaPublishOptions(input)` | 转交标准辅助查询，context 由 SaaS 服务端按权限提供 |
 | `readMediaPublish({jobIds?,taskIds?,afterSequence?})` | 按已登记的调用来源与任务映射补读快照和事件，至少提供一种标识 |
 | `cancelMediaPublish({jobId,reason?})` | 转交原执行任务的取消请求 |

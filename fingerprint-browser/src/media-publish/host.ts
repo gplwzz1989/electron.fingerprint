@@ -9,6 +9,7 @@ interface Runtime {
   useRelease(input: unknown): Promise<void>
   call<K extends CoreOperation>(input: { operation: K; payload: Parameters<MediaPlatformService[K]>[0] }): Promise<Awaited<ReturnType<MediaPlatformService[K]>>>
   dispose(input: { mode: 'drain' | 'cancel' }): Promise<void>
+  generateAi(input: { kind: string; cookie: string; prompt: string }): Promise<unknown>
 }
 type CoreOperation = 'getCapabilities' | 'submitPublish' | 'queryPublishOptions' | 'getPlatformIdentity' | 'getPublishState' | 'cancelPublish' | 'resumePublish' | 'checkPublishStatus'
 interface Packages { initialize(): Promise<void>; check(): Promise<void>; state: { status: string; message: string } }
@@ -50,6 +51,10 @@ class MediaPublishHost {
   }
 
   get available(): boolean { return Boolean(this.runtime?.available) }
+
+  async generateAi(input: { kind: string; cookie: string; prompt: string }): Promise<unknown> {
+    return await this.core().generateAi(input)
+  }
 
   async initialize(): Promise<void> {
     await fs.mkdir(this.input.directory, { recursive: true })

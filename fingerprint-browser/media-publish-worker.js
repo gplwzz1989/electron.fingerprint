@@ -1,32 +1,43 @@
 // 由 scripts/build-media-publish.ts 从 TypeScript 源码生成。
-                                                                                                          
+
 
 const fs                           = require('node:fs')
 const crypto                               = require('node:crypto')
 const path                             = require('node:path')
 
-const operations = ['getCapabilities', 'submitPublish', 'queryPublishOptions', 'getPlatformIdentity', 'getPublishState', 'cancelPublish', 'resumePublish', 'checkPublishStatus']         
-                                              
-                                                                                                             
-                                                                                                                                                                                              
+const operations = ['getCapabilities', 'submitPublish', 'queryPublishOptions', 'getPlatformIdentity', 'getPublishState', 'cancelPublish', 'resumePublish', 'checkPublishStatus']
+
+
+
+
 
 class MediaPublishWorker {
-          service                       
+          service
           initializing = false
+          generators
 
   async receive(value         )                {
-    const request = value                        
+    const request = value
     if (!request || typeof request.id !== 'string' || typeof request.operation !== 'string') return
     try {
-      let result         
+      let result
       if (request.operation === 'initialize') result = await this.initialize(request.payload                  )
+      else if (request.operation === 'generateAi') {
+        const input = request.payload
+        const generate = this.generators && Object.hasOwn(this.generators, input.kind) ? this.generators[input.kind] : undefined
+        if (!generate) result = { ok: false, error: { message: '当前能力包尚未支持豆包创作，请更新能力包。' } }
+        else {
+          try { result = { ok: true, data: await generate({ cookie: input.cookie, prompt: input.prompt, timeoutMs: 600000 }) } }
+          catch { result = { ok: false, error: { message: '豆包生成失败，请检查账号登录状态、额度或创作要求。' } } }
+        }
+      }
       else if (request.operation === 'dispose') {
         if (!this.service) throw new Error('尚未初始化')
-        const input = request.payload                                
+        const input = request.payload
         result = await this.service.dispose(input)
       } else {
         if (!this.service || !operations.includes(request.operation)) throw new Error('操作不可用')
-        const method = this.service[request.operation]                                        
+        const method = this.service[request.operation]
         result = await method.call(this.service, request.payload)
       }
       process.send?.({ type: 'reply', id: request.id, result }, undefined, undefined, () => {
@@ -48,7 +59,9 @@ class MediaPublishWorker {
     if (bytes.length !== input.entry.bytes || crypto.createHash('sha256').update(bytes).digest('hex') !== input.entry.sha256) throw new Error('摘要不一致')
     const loaded          = require(file)
     if (!loaded || typeof loaded !== 'object') throw new Error('模块无效')
-    const entry = loaded                                                                                                                                 
+    const ai = loaded
+    this.generators = { text: ai.generateDoubaoText, image: ai.generateDoubaoImages, music: ai.generateDoubaoMusic }
+    const entry = loaded
     if (entry.apiVersion !== input.apiVersion || entry.packageVersion !== input.version || typeof entry.createMediaPlatform !== 'function') throw new Error('模块版本不一致')
     this.service = entry.createMediaPlatform({
       state: { mode: 'file', directory: input.stateDirectory, encryptionKey: new Uint8Array(input.encryptionKey) },

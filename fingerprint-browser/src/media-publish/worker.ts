@@ -6,12 +6,14 @@ const path: typeof import('node:path') = require('node:path')
 
 const operations = ['getCapabilities', 'submitPublish', 'queryPublishOptions', 'getPlatformIdentity', 'getPublishState', 'cancelPublish', 'resumePublish', 'checkPublishStatus'] as const
 type CoreOperation = typeof operations[number]
-interface WorkerRequest { id: string; operation: CoreOperation | 'initialize' | 'dispose'; payload: unknown }
+interface WorkerRequest { id: string; operation: CoreOperation | 'initialize' | 'dispose' | 'generateAi'; payload: unknown }
+type AiFunction = (input: { cookie: string; prompt: string; timeoutMs: number }) => Promise<unknown>
 interface Initialization { directory: string; entry: { file: string; sha256: string; bytes: number }; version: string; apiVersion: string; stateDirectory: string; encryptionKey: Uint8Array }
 
 class MediaPublishWorker {
   private service?: MediaPlatformService
   private initializing = false
+  private generators?: Partial<Record<'text' | 'image' | 'music', AiFunction>>
 
   async receive(value: unknown): Promise<void> {
     const request = value as WorkerRequest | null
@@ -19,6 +21,15 @@ class MediaPublishWorker {
     try {
       let result: unknown
       if (request.operation === 'initialize') result = await this.initialize(request.payload as Initialization)
+      else if (request.operation === 'generateAi') {
+        const input = request.payload as { kind: 'text' | 'image' | 'music'; cookie: string; prompt: string }
+        const generate = this.generators && Object.hasOwn(this.generators, input.kind) ? this.generators[input.kind] : undefined
+        if (!generate) result = { ok: false, error: { message: '当前能力包尚未支持豆包创作，请更新能力包。' } }
+        else {
+          try { result = { ok: true, data: await generate({ cookie: input.cookie, prompt: input.prompt, timeoutMs: 600000 }) } }
+          catch { result = { ok: false, error: { message: '豆包生成失败，请检查账号登录状态、额度或创作要求。' } } }
+        }
+      }
       else if (request.operation === 'dispose') {
         if (!this.service) throw new Error('尚未初始化')
         const input = request.payload as { mode: 'drain' | 'cancel' }
@@ -47,6 +58,8 @@ class MediaPublishWorker {
     if (bytes.length !== input.entry.bytes || crypto.createHash('sha256').update(bytes).digest('hex') !== input.entry.sha256) throw new Error('摘要不一致')
     const loaded: unknown = require(file)
     if (!loaded || typeof loaded !== 'object') throw new Error('模块无效')
+    const ai = loaded as { generateDoubaoText?: AiFunction; generateDoubaoImages?: AiFunction; generateDoubaoMusic?: AiFunction }
+    this.generators = { text: ai.generateDoubaoText, image: ai.generateDoubaoImages, music: ai.generateDoubaoMusic }
     const entry = loaded as { apiVersion?: string; packageVersion?: string; createMediaPlatform?: (config: MediaPlatformConfig) => MediaPlatformService }
     if (entry.apiVersion !== input.apiVersion || entry.packageVersion !== input.version || typeof entry.createMediaPlatform !== 'function') throw new Error('模块版本不一致')
     this.service = entry.createMediaPlatform({

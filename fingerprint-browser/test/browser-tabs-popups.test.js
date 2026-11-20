@@ -232,6 +232,10 @@ async function run () {
     const account = tabBrowser.getTab(result.tabId)
     const page = account.view.webContents
     const total = tabBrowser.tabs.size
+    if (authType) {
+      assert.equal(account.view.options.webPreferences.preload, path.join(__dirname, '..', 'stealth-preload.js'), '无环境授权页必须加载零痕迹守护脚本')
+      assert.equal(account.view.options.webPreferences.additionalArguments, undefined, '第三方授权页不得携带私有契约参数')
+    }
     assert.equal(page.windowOpenHandler({ url: 'https://example.com/account', disposition: 'foreground-tab' }).action, 'deny')
     assert.equal(page.loadedUrls.at(-1), 'https://example.com/account')
     assert.equal(tabBrowser.tabs.size, total)
@@ -240,6 +244,7 @@ async function run () {
     const popupContents = new MockWebContents()
     response.createWindow({ webContents: popupContents })
     assert.equal([...account.popups][0].options.webPreferences.session, page.session, 'OAuth 必须沿用所属账号的会话')
+    if (authType) assert.equal([...account.popups][0].options.webPreferences.preload, path.join(__dirname, '..', 'stealth-preload.js'), '无环境账号的 OAuth 弹窗必须继承零痕迹守护脚本')
     await tabBrowser.close(result.tabId)
     assert.equal(account.popups.size, 0, '账号关闭时关闭 OAuth 弹窗')
   }

@@ -77,6 +77,14 @@ class MediaNodeRuntime {
     }
   }
 
+  async generateAi(payload: { kind: string; cookie: string; prompt: string }): Promise<unknown> {
+    if (this.switching) await this.switching
+    if (!this.available && this.candidate) await this.activate()
+    if (!this.available || this.stopping) throw new Error('创作能力尚未就绪。')
+    try { return await this.rpc({ operation: 'generateAi', payload, timeoutMs: 620000 }) }
+    finally { this.activateWhenIdle() }
+  }
+
   private activate(): Promise<void> {
     if (this.switching) return this.switching
     const candidate = this.candidate

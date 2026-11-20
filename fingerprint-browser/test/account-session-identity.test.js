@@ -94,7 +94,7 @@ test('X 已授权标签自动保存只推送当前 UID 匹配的会话', async (
   assert.equal(expired.messages.length, 0)
 })
 
-test('未绑定环境的第三方账号标签不携带私有契约或桌面桥接', async () => {
+test('未绑定环境的第三方账号标签加载零痕迹守护脚本且不携带私有契约或桌面桥接', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../browser-tabs.js'), 'utf8')
   let preferences
   const tabSession = { setPermissionRequestHandler () {}, setPermissionCheckHandler () {} }
@@ -113,7 +113,7 @@ test('未绑定环境的第三方账号标签不携带私有契约或桌面桥�
   vm.runInNewContext('class TestBrowser { ' + source.slice(start, end) + ' }; globalThis.TestBrowser = TestBrowser', sandbox)
   const browser = Object.assign(new sandbox.TestBrowser(), { tabs: new Map(), ensureWindow: async () => {}, onSessionCreated () {}, trackTabIcon () {}, bindShortcuts () {}, bindAccountWindowOpen () {}, select () {}, notify () {} })
   await browser.openOrdinary('https://weibo.com/', { kind: 'managed', authType: 'platform' })
-  assert.equal(preferences.preload, undefined)
+  assert.equal(preferences.preload, 'stealth-preload.js')
   assert.equal(preferences.additionalArguments, undefined)
   assert.equal(browser.tabs.get('test-tab').authType, 'platform')
 })

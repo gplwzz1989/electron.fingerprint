@@ -297,6 +297,7 @@ class TabBrowser {
 
   bindAccountWindowOpen (tab) {
     const contents = tab.view.webContents
+    const useStealthProtection = Boolean(tab.authType || tab.profile || tab.ownerEnvironmentId)
     tab.popups = new Set()
     contents.setWindowOpenHandler(({ url }) => {
       const isHttpOrBlank = /^https?:\/\//i.test(url) || url === 'about:blank'
@@ -315,7 +316,7 @@ class TabBrowser {
                 nodeIntegration: false,
                 sandbox: true,
                 additionalArguments: [],
-                preload: tab.profile || tab.ownerEnvironmentId ? STEALTH_PRELOAD_PATH : undefined,
+                preload: useStealthProtection ? STEALTH_PRELOAD_PATH : undefined,
                 backgroundThrottling: false
               }
             })
@@ -330,7 +331,7 @@ class TabBrowser {
               if (!/^https?:\/\//i.test(target) && target !== 'about:blank') navigationEvent.preventDefault()
             })
             popup.webContents.on('dom-ready', () => {
-              if (tab.profile || tab.ownerEnvironmentId) void popup.webContents.executeJavaScript(generateStealthScript()).catch(() => {})
+              if (useStealthProtection) void popup.webContents.executeJavaScript(generateStealthScript()).catch(() => {})
             })
             popup.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
             return popup.webContents
@@ -450,8 +451,8 @@ class TabBrowser {
     tabSession.setPermissionRequestHandler((_contents, permission, callback) => callback(isPermissionAllowed(permission)))
     tabSession.setPermissionCheckHandler((_contents, permission) => isPermissionAllowed(permission))
     if (kind === 'ordinary' || options.authType) await this.extensionManager?.attachSession(tabSession)
-    // 未绑定环境的账号授权同样属于第三方页面，不注入桌面桥接或私有契约参数。
-    const view = new WebContentsView({ webPreferences: { session: tabSession, contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false, ...(kind === 'managed' && !options.authType ? { preload: path.join(__dirname, 'desktop-preload.js'), additionalArguments: bridgeArguments() } : options.ownerEnvironmentId ? { preload: STEALTH_PRELOAD_PATH } : {}) } })
+    // 未绑定环境的账号授权同样属于第三方页面：加载零痕迹守护脚本，但不注入桌面桥接或私有契约参数。
+    const view = new WebContentsView({ webPreferences: { session: tabSession, contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false, ...(kind === 'managed' && !options.authType ? { preload: path.join(__dirname, 'desktop-preload.js'), additionalArguments: bridgeArguments() } : (options.authType || options.ownerEnvironmentId) ? { preload: STEALTH_PRELOAD_PATH } : {}) } })
     const contents = view.webContents
     const pinnedTitle = options.name ? String(options.name).trim() : null
     const authType = options.authType || null
