@@ -10,11 +10,14 @@ function fixture (currentIdentity = '123456', platformKey = 'wechat') {
   const messages = []
   let queries = 0
   const bilibili = platformKey === 'bilibili'
-  const origin = bilibili ? 'https://member.bilibili.com' : 'https://mp.weixin.qq.com'
+  const x = platformKey === 'x'
+  const origin = x ? 'https://x.com' : bilibili ? 'https://member.bilibili.com' : 'https://mp.weixin.qq.com'
+  const loginPath = x ? '/home' : bilibili ? '/platform/home' : '/cgi-bin/home?token=654321'
+  const cookieDomain = x ? '.x.com' : bilibili ? '.bilibili.com' : '.weixin.qq.com'
   const tab = { id: 'test-tab', authType: 'platform', authConfig: { accountId: 'test-account', platformKey, expectedUserId: '123456', detectedIdentity: { platformUserId: '123456', name: '旧资料', avatar: '' } } }
   const contents = {
-    isDestroyed: () => false, getURL: () => origin + (bilibili ? '/platform/home' : '/cgi-bin/home?token=654321'),
-    session: { cookies: { flushStore: async () => {}, get: async () => [{ name: 'session', value: 'test-only', domain: bilibili ? '.bilibili.com' : '.weixin.qq.com' }, { name: 'other', value: 'excluded', domain: 'other.test' }] } },
+    isDestroyed: () => false, getURL: () => origin + loginPath,
+    session: { cookies: { flushStore: async () => {}, get: async () => [{ name: 'session', value: 'test-only', domain: cookieDomain }, { name: 'other', value: 'excluded', domain: 'other.test' }] } },
     executeJavaScript: async source => source.includes('const response = await fetch') ? { status: 200, url: 'https://mp.weixin.qq.com/cgi-bin/home?token=654321', body: '隔离测试官方响应' } : { 'https://other.test': { key: 'excluded' } }
   }
   tab.view = { webContents: contents }
@@ -22,8 +25,8 @@ function fixture (currentIdentity = '123456', platformKey = 'wechat') {
     URL, ProfileValidationError, path, process, sessionObserver: null,
     tabBrowser: { getTab: () => tab, notify () {} },
     platformRuntime: {
-      load: async () => ({ runtime: { catalog: [{ key: platformKey, origins: [origin], storageKeys: [], ...(bilibili ? { accountInfo: true } : { documentPaths: ['/cgi-bin/home'], identityRequest: '/cgi-bin/loginpage?url=%2Fcgi-bin%2Fhome' }) }] }, rpa: { identity: () => currentIdentity ? { platformUserId: currentIdentity, name: '最新资料', avatar: '' } : null } }),
-      getAccountInfo: async input => { queries++; assert.equal(input.platformKey, 'bilibili'); assert.equal(input.contents, contents); return currentIdentity ? { ok: true, identity: { platformUserId: currentIdentity, name: '最新哔哩资料', avatar: '' } } : { ok: false, error: '哔哩哔哩登录已失效，请重新授权。' } }
+      load: async () => ({ runtime: { catalog: [{ key: platformKey, origins: [origin], storageKeys: [], ...(bilibili || x ? { accountInfo: true } : { documentPaths: ['/cgi-bin/home'], identityRequest: '/cgi-bin/loginpage?url=%2Fcgi-bin%2Fhome' }) }] }, rpa: { identity: () => currentIdentity ? { platformUserId: currentIdentity, name: '最新资料', avatar: '' } : null } }),
+      getAccountInfo: async input => { queries++; assert.equal(input.platformKey, platformKey); assert.equal(input.contents, contents); return currentIdentity ? { ok: true, identity: { platformUserId: currentIdentity, name: x ? '最新 X 资料' : '最新哔哩资料', avatar: '' } } : { ok: false, error: '平台登录已失效，请重新授权。' } }
     },
     dashboardView: { webContents: { isDestroyed: () => false, send: (channel, payload) => messages.push({ channel, payload }) } }, dashboardWindow: null
   }
@@ -72,6 +75,23 @@ test('哔哩账号保存使用能力包重新核验，失效或切换 UID 时拒
     assert.equal(rejected.queries(), 1)
     assert.equal(rejected.messages.length, 0)
   }
+})
+
+test('X 已授权标签自动保存只推送当前 UID 匹配的会话', async () => {
+  const same = fixture('123456', 'x')
+  const switched = fixture('654321', 'x')
+  const expired = fixture('', 'x')
+  const [saved, differentAccount, missingSession] = await Promise.all([
+    same.save('test-tab'), switched.save('test-tab'), expired.save('test-tab')
+  ])
+  assert.equal(saved.ok, true)
+  assert.equal(saved.data.identity.name, '最新 X 资料')
+  assert.deepEqual(Array.from(saved.data.cookies, item => item.domain), ['.x.com'])
+  assert.equal(same.messages.length, 1)
+  assert.equal(differentAccount, null)
+  assert.equal(missingSession, null)
+  assert.equal(switched.messages.length, 0)
+  assert.equal(expired.messages.length, 0)
 })
 
 test('未绑定环境的第三方账号标签不携带私有契约或桌面桥接', async () => {
