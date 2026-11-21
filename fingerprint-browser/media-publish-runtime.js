@@ -1,33 +1,33 @@
 // 由 scripts/build-media-publish.ts 从 TypeScript 源码生成。
-
-
+                                                      
+                                                                                            
 
 const { fork }                                      = require('node:child_process')
 const crypto                               = require('node:crypto')
 const path                             = require('node:path')
 
-
-
-
-
-
-
-
-
-
-
+                        
+                                         
+                 
+                                    
+                                               
+                                                        
+ 
+                                                                   
+                                                                                                                                                                                       
+                                                                                                                                                                       
 
 class MediaNodeRuntime {
-                   stateDirectory
-                   encryptionKey
-                   onEvent
+                   stateDirectory        
+                   encryptionKey            
+                   onEvent                                            
                    pending = new Map                     ()
                    activeJobs = new Map                ()
                    sequences = new Map                                               ()
-          child
-          release
-          candidate
-          switching
+          child               
+          release              
+          candidate              
+          switching                
           stopping = false
           initialized = false
 
@@ -53,14 +53,14 @@ class MediaNodeRuntime {
     if (!this.available || this.stopping) throw new Error('平台发布能力尚未就绪，请检查客户端能力版本。')
     const result = await this.rpc(input)
     if (input.operation === 'submitPublish') {
-      const admission = result
+      const admission = result                                                              
       if (admission.ok) for (const entry of admission.data.accepted) {
         const known = this.sequences.get(entry.jobId)
         if (!known || known.active) this.activeJobs.set(entry.jobId, known?.sequence ?? 0)
       }
     }
     this.activateWhenIdle()
-    return result
+    return result                                                
   }
 
   async dispose(input                              )                {
@@ -78,11 +78,19 @@ class MediaNodeRuntime {
     }
   }
 
-  async generateAi(payload                                                  )                   {
+  async generateAi(payload                                                                                         , onAiEvent                           )                   {
     if (this.switching) await this.switching
     if (!this.available && this.candidate) await this.activate()
     if (!this.available || this.stopping) throw new Error('创作能力尚未就绪。')
-    try { return await this.rpc({ operation: 'generateAi', payload, timeoutMs: 620000 }) }
+    try { return await this.rpc({ operation: 'generateAi', payload, timeoutMs: 620000, onAiEvent }) }
+    finally { this.activateWhenIdle() }
+  }
+
+  async parseWord(payload                       )                   {
+    if (this.switching) await this.switching
+    if (!this.available && this.candidate) await this.activate()
+    if (!this.available || this.stopping) throw new Error('文档解析能力尚未就绪。')
+    try { return await this.rpc({ operation: 'parseWord', payload }) }
     finally { this.activateWhenIdle() }
   }
 
@@ -110,7 +118,7 @@ class MediaNodeRuntime {
       child.on('exit', () => this.disconnected(child))
       const initialized = await this.rpc({ operation: 'initialize', payload: {
         ...candidate, ...candidate.manifest, stateDirectory: this.stateDirectory, encryptionKey: this.encryptionKey
-      } })
+      } })                  
       if (!initialized.ok) { child.kill(); throw new Error(initialized.error.message) }
       this.release = candidate
       if (this.candidate === candidate) this.candidate = undefined
@@ -122,7 +130,8 @@ class MediaNodeRuntime {
 
           receive(value         )       {
     if (!value || typeof value !== 'object') return
-    const message = value
+    const message = value                                                                       
+    if (message.type === 'ai-event' && typeof message.id === 'string') { this.pending.get(message.id)?.onAiEvent?.(message.event); return }
     if (message.type === 'reply' && typeof message.id === 'string') {
       const call = this.pending.get(message.id)
       if (!call) return
@@ -143,7 +152,7 @@ class MediaNodeRuntime {
     this.activateWhenIdle()
   }
 
-          rpc(input                                                             )                   {
+          rpc(input                                                                                                   )                   {
     const child = this.child
     if (!child?.connected) return Promise.reject(new Error('发布执行进程已断开，请先核对任务状态。'))
     return new Promise((resolve, reject) => {
@@ -152,7 +161,7 @@ class MediaNodeRuntime {
         this.pending.delete(id)
         reject(new Error('发布执行进程响应超时，请先核对任务状态。'))
       }, input.timeoutMs ?? 60000)
-      this.pending.set(id, { resolve, reject, timer })
+      this.pending.set(id, { resolve, reject, timer, onAiEvent: input.onAiEvent })
       child.send({ id, operation: input.operation, payload: input.payload }, error => {
         if (!error) return
         clearTimeout(timer)

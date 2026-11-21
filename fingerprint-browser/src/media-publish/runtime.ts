@@ -14,7 +14,7 @@ interface NodeManifest {
 }
 interface NodeRelease { directory: string; manifest: NodeManifest }
 type CoreOperation = 'getCapabilities' | 'submitPublish' | 'queryPublishOptions' | 'getPlatformIdentity' | 'getPublishState' | 'cancelPublish' | 'resumePublish' | 'checkPublishStatus'
-interface PendingCall { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+interface PendingCall { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; onAiEvent?: (event: unknown) => void }
 
 class MediaNodeRuntime {
   private readonly stateDirectory: string
@@ -77,11 +77,19 @@ class MediaNodeRuntime {
     }
   }
 
-  async generateAi(payload: { kind: string; cookie: string; prompt: string }): Promise<unknown> {
+  async generateAi(payload: { kind: string; cookie: string; prompt: string; stream?: boolean; artifactId?: string }, onAiEvent?: (event: unknown) => void): Promise<unknown> {
     if (this.switching) await this.switching
     if (!this.available && this.candidate) await this.activate()
     if (!this.available || this.stopping) throw new Error('创作能力尚未就绪。')
-    try { return await this.rpc({ operation: 'generateAi', payload, timeoutMs: 620000 }) }
+    try { return await this.rpc({ operation: 'generateAi', payload, timeoutMs: 620000, onAiEvent }) }
+    finally { this.activateWhenIdle() }
+  }
+
+  async parseWord(payload: { bytes: Uint8Array }): Promise<unknown> {
+    if (this.switching) await this.switching
+    if (!this.available && this.candidate) await this.activate()
+    if (!this.available || this.stopping) throw new Error('文档解析能力尚未就绪。')
+    try { return await this.rpc({ operation: 'parseWord', payload }) }
     finally { this.activateWhenIdle() }
   }
 
@@ -122,6 +130,7 @@ class MediaNodeRuntime {
   private receive(value: unknown): void {
     if (!value || typeof value !== 'object') return
     const message = value as { type?: string; id?: string; result?: unknown; event?: TaskEvent }
+    if (message.type === 'ai-event' && typeof message.id === 'string') { this.pending.get(message.id)?.onAiEvent?.(message.event); return }
     if (message.type === 'reply' && typeof message.id === 'string') {
       const call = this.pending.get(message.id)
       if (!call) return
@@ -142,7 +151,7 @@ class MediaNodeRuntime {
     this.activateWhenIdle()
   }
 
-  private rpc(input: { operation: string; payload: unknown; timeoutMs?: number }): Promise<unknown> {
+  private rpc(input: { operation: string; payload: unknown; timeoutMs?: number; onAiEvent?: (event: unknown) => void }): Promise<unknown> {
     const child = this.child
     if (!child?.connected) return Promise.reject(new Error('发布执行进程已断开，请先核对任务状态。'))
     return new Promise((resolve, reject) => {
@@ -151,7 +160,7 @@ class MediaNodeRuntime {
         this.pending.delete(id)
         reject(new Error('发布执行进程响应超时，请先核对任务状态。'))
       }, input.timeoutMs ?? 60000)
-      this.pending.set(id, { resolve, reject, timer })
+      this.pending.set(id, { resolve, reject, timer, onAiEvent: input.onAiEvent })
       child.send({ id, operation: input.operation, payload: input.payload }, error => {
         if (!error) return
         clearTimeout(timer)

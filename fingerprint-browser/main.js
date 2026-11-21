@@ -543,6 +543,12 @@ function registerIpc () {
     if (added > 0) return { ok: true }
     return { ok: false, error: '本地文件路径无效。' }
   })
+  handle('media-publish:import-word', async (event, input) => {
+    if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以导入 Word。')
+    if (!mediaPublishHost?.available) throw new MediaClientError('CAPABILITY_UNAVAILABLE', '文档解析能力尚未就绪，请稍后重试。')
+    if (!(input?.bytes instanceof Uint8Array) || !input.bytes.length || input.bytes.length > 30 * 1024 * 1024) throw new MediaClientError('INVALID_INPUT', '请选择有效且不超过 30 MB 的 .docx 文件。')
+    return await mediaPublishHost.parseWord({ bytes: input.bytes })
+  })
   handle('application:runtime', async event => {
     try { assertTrusted(event); return { ok: true, platform: process.platform, chromiumVersion: process.versions.chrome, environment: clientConfig.environment, protocolVersion: 1, appName: clientConfig.appName, capabilities: mediaPublishHost?.available ? ['media-publish-v1', 'media-publish-options-v1', 'media-publish-video-input-v1', 'media-publish-local-file-v1', 'media-publish-article-v1'] : [] } } catch { return { ok: false, error: '当前页面无权访问本机能力。' } }
   })
@@ -990,10 +996,14 @@ function registerIpc () {
     }
   })
   handle('application:prepare-launch', async (event, payload) => ({ ok: true, ...encryptedLaunchRequests.prepare(event.sender, payload) }))
-  handle('ai-create:generate', async (event, input) => {
+  handle('ai-create:generate', (event, input) => executeAiRequest(event, input))
+  handle('ai-create:read-article', (event, input) => executeAiRequest(event, input, true))
+  async function executeAiRequest (event, input, readArticle = false) {
     if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以调用创作功能。')
     if (!mediaPublishHost?.available) throw new MediaClientError('CAPABILITY_UNAVAILABLE', '创作能力尚未就绪。')
-    if (!['text', 'image', 'music'].includes(input?.kind) || typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 10000) throw new MediaClientError('INVALID_INPUT', '请输入一万字以内的创作要求。')
+    if (readArticle) {
+      if (typeof input?.artifactId !== 'string' || !/^[a-zA-Z0-9]{10,100}$/.test(input.artifactId)) throw new MediaClientError('INVALID_INPUT', '文章附件编号无效。')
+    } else if (!['text', 'image', 'music'].includes(input?.kind) || typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 10000) throw new MediaClientError('INVALID_INPUT', '请输入一万字以内的创作要求。')
     const { profile } = encryptedLaunchRequests.consume(event.sender, input)
     let url
     try { url = new URL(profile.url) } catch {}
@@ -1010,8 +1020,8 @@ function registerIpc () {
         typeof item.value === 'string' && !/[;\r\n]/.test(item.value)
     }).sort((a, b) => (b.path?.length || 0) - (a.path?.length || 0)).map(item => item.name + '=' + item.value).join('; ')
     if (!cookie) throw new MediaClientError('AUTH_EXPIRED', '豆包登录状态为空，请重新授权。')
-    return await mediaPublishHost.generateAi({ kind: input.kind, prompt: input.prompt, cookie })
-  })
+    return await mediaPublishHost.generateAi({ kind: readArticle ? 'article' : input.kind, prompt: readArticle ? '' : input.prompt, ...(readArticle ? { artifactId: input.artifactId } : {}), cookie, stream: input.stream === true }, progress => { if (!event.sender.isDestroyed()) event.sender.send('ai-create:event', progress) })
+  }
   handle('ai-create:image', async (event, input) => {
     if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以导入创作图片。')
     const url = new URL(input?.url)
@@ -1033,6 +1043,68 @@ function registerIpc () {
     } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
     return { ok: true, data: { mime, bytes: new Uint8Array(Buffer.concat(chunks)) } }
   })
+  handle('ai-create:media', async (event, input) => {
+    if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以下载创作文件。')
+    let url
+    try { url = new URL(input?.url) } catch { throw new MediaClientError('INVALID_INPUT', '创作文件地址无效。') }
+    if (url.protocol !== 'https:' || url.port || url.username || url.password || !/(?:^|\.)(?:byteimg|byteaudio|bytedance|doubao|douyinpic|douyinvod)\.com$/i.test(url.hostname)) throw new MediaClientError('INVALID_INPUT', '创作文件来源不受支持。')
+    const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(60000) })
+    const mime = response.headers.get('content-type')?.split(';')[0]?.toLowerCase()
+    const allowed = ['image/png', 'image/jpeg', 'image/webp', 'audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/aac', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/webm']
+    if (!response.ok || !allowed.includes(mime) || !response.body) throw new MediaClientError('INVALID_INPUT', '无法读取创作文件，请检查文件是否已过期。')
+    const reader = response.body.getReader(), chunks = []
+    let size = 0
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        size += value.byteLength
+        if (size > 50 * 1024 * 1024) throw new MediaClientError('INVALID_INPUT', '创作文件超过五十兆字节。')
+        chunks.push(value)
+      }
+    } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
+    return { ok: true, data: { mime, bytes: new Uint8Array(Buffer.concat(chunks)) } }
+  })
+  handle('ai-create:download-media', async (event, input) => {
+    if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以保存创作文件。')
+    let url
+    try { url = new URL(input?.url) } catch { throw new MediaClientError('INVALID_INPUT', '创作文件地址无效。') }
+    if (url.protocol !== 'https:' || url.port || url.username || url.password || !/(?:^|\.)(?:byteimg|byteaudio|bytedance|doubao|douyinpic|douyinvod)\.com$/i.test(url.hostname)) throw new MediaClientError('INVALID_INPUT', '创作文件来源不受支持。')
+    const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(60000) })
+    const mime = response.headers.get('content-type')?.split(';')[0]?.toLowerCase()
+    const extensions = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/mp4': 'm4a', 'audio/aac': 'aac', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/ogg': 'ogg', 'audio/webm': 'webm' }
+    if (!response.ok || !extensions[mime] || !response.body) throw new MediaClientError('INVALID_INPUT', '无法读取创作文件，请检查文件是否已过期。')
+    const reader = response.body.getReader(), chunks = []
+    let size = 0
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        size += value.byteLength
+        if (size > 50 * 1024 * 1024) throw new MediaClientError('INVALID_INPUT', '创作文件超过五十兆字节。')
+        chunks.push(value)
+      }
+    } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
+    const requested = (typeof input?.filename === 'string' ? input.filename : '豆包创作').replace(/[\x00-\x1f<>:"/\\|?*]/g, '_').replace(/[. ]+$/g, '').replace(/\.[^.]+$/, '').trim().slice(0, 100) || '豆包创作'
+    const directory = app.getPath('downloads'), bytes = Buffer.concat(chunks)
+    let savedName = ''
+    for (let index = 0; index < 100; index++) {
+      const name = `${requested}${index ? ` (${index})` : ''}.${extensions[mime]}`
+      let handle
+      try {
+        handle = await fs.open(path.join(directory, name), 'wx', 0o600)
+        await handle.writeFile(bytes)
+        savedName = name
+        break
+      } catch (error) {
+        if (handle) { await handle.close().catch(() => {}); await fs.unlink(path.join(directory, name)).catch(() => {}) }
+        if (error.code !== 'EEXIST') throw new MediaClientError('DOWNLOAD_FAILED', '创作文件无法保存到下载目录，请检查磁盘空间和权限。')
+      } finally { await handle?.close().catch(() => {}) }
+    }
+    if (!savedName) throw new MediaClientError('DOWNLOAD_FAILED', '同名文件过多，请先整理下载目录后重试。')
+    return { ok: true, data: { fileName: savedName } }
+  })
+
   async function executeLaunchEncrypted (event, payload) {
     try {
       assertTrusted(event)

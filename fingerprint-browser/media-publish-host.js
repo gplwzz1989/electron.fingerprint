@@ -1,38 +1,39 @@
 // 由 scripts/build-media-publish.ts 从 TypeScript 源码生成。
-
+                                                                                                           
 
 const fs                                    = require('node:fs/promises')
 const path                             = require('node:path')
 const crypto                               = require('node:crypto')
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+                   
+                                                           
+                             
+                                                            
+                                           
+                                                                                                                                                                
+                                                             
+                                                                                                                                                                    
+ 
+                                                                                                                                                                                       
+                                                                                                                      
+                                                                                         
+                                                                                                               
+                                                                                      
+                                                                                                                
+                                                                                                                                  
 
 const { MediaNodeRuntime }                                                                                                                                                    = require('./media-publish-runtime')
 const { MediaNodePackages }                                                                                                                                                  = require('./media-publish-packages')
 
 class MediaClientError extends Error {
-           code
+           code        
   constructor(code        , message        ) { super(message); this.code = code }
 }
 
 class MediaPublishHost {
-                   input
-          state
-          runtime
-          packages
+                   input                                                                                                                                                                    
+          state            
+          runtime          
+          packages           
                    owners = new Map               ()
                    trustedLocalFiles = new Set        ()
           writes                = Promise.resolve()
@@ -53,22 +54,24 @@ class MediaPublishHost {
 
   get available()          { return Boolean(this.runtime?.available) }
 
-  async generateAi(input                                                  )                   {
-    return await this.core().generateAi(input)
+  parseWord(input                       )                   { return this.core().parseWord(input) }
+
+  async generateAi(input                                                                                         , onAiEvent                           )                   {
+    return await this.core().generateAi(input, onAiEvent)
   }
 
   async initialize()                {
     await fs.mkdir(this.input.directory, { recursive: true })
     const file = path.join(this.input.directory, 'host.json')
-    let stored
+    let stored         
     try { stored = JSON.parse(await fs.readFile(file, 'utf8')) } catch (error) {
       if ((error                         ).code !== 'ENOENT') throw new MediaClientError('CLIENT_STATE_INVALID', '发布配置无法读取，请保留本机数据并检查权限。')
     }
     if (stored !== undefined) {
       if (!stored || typeof stored !== 'object' || !('format' in stored) || stored.format !== 'qijie-device-storage-v1') throw new MediaClientError('CLIENT_STATE_INVALID', '发布配置加密格式无效，请保留本机数据。')
-      const value = this.input.protection.decode(stored)
+      const value = this.input.protection.decode(stored)                      
       if (value.format !== 'media-publish-host/1' || typeof value.clientId !== 'string' || typeof value.encryptionKey !== 'string' || !/^[a-f0-9]{64}$/.test(value.encryptionKey) || !Array.isArray(value.owners)) throw new MediaClientError('CLIENT_STATE_INVALID', '发布配置校验失败，请保留本机数据。')
-      this.state = value
+      this.state = value             
       for (const owner of value.owners) {
         if (typeof owner.source !== 'string' || typeof owner.taskId !== 'string' || typeof owner.dispatchId !== 'string' || (owner.jobId !== undefined && typeof owner.jobId !== 'string')) throw new MediaClientError('CLIENT_STATE_INVALID', '发布任务归属记录无效，请保留本机数据。')
         this.owners.set(owner.taskId, { ...owner })
@@ -182,7 +185,7 @@ class MediaPublishHost {
         }
         continue
       }
-      let url
+      let url     
       try { url = new URL(source?.kind === 'url' && typeof source.url === 'string' ? source.url : '') } catch { throw new MediaClientError('ASSET_INVALID', '素材地址格式无效。') }
       if (task.contentType !== 'article') {
         if (url.origin !== new URL(this.input.homeUrl).origin || url.username || url.password || source?.headers !== undefined) throw new MediaClientError('ASSET_INVALID', '素材来源未获当前工作空间授权。')

@@ -6,14 +6,15 @@ const path: typeof import('node:path') = require('node:path')
 
 const operations = ['getCapabilities', 'submitPublish', 'queryPublishOptions', 'getPlatformIdentity', 'getPublishState', 'cancelPublish', 'resumePublish', 'checkPublishStatus'] as const
 type CoreOperation = typeof operations[number]
-interface WorkerRequest { id: string; operation: CoreOperation | 'initialize' | 'dispose' | 'generateAi'; payload: unknown }
-type AiFunction = (input: { cookie: string; prompt: string; timeoutMs: number }) => Promise<unknown>
+interface WorkerRequest { id: string; operation: CoreOperation | 'initialize' | 'dispose' | 'generateAi' | 'parseWord'; payload: unknown }
+type AiFunction = (input: { cookie: string; prompt: string; timeoutMs: number; stream?: true; artifactId?: string }) => Promise<unknown> | AsyncIterable<unknown>
 interface Initialization { directory: string; entry: { file: string; sha256: string; bytes: number }; version: string; apiVersion: string; stateDirectory: string; encryptionKey: Uint8Array }
 
 class MediaPublishWorker {
   private service?: MediaPlatformService
   private initializing = false
-  private generators?: Partial<Record<'text' | 'image' | 'music', AiFunction>>
+  private generators?: Partial<Record<'text' | 'image' | 'music' | 'article', AiFunction>>
+  private wordParser?: (input: { bytes: Uint8Array }) => unknown
 
   async receive(value: unknown): Promise<void> {
     const request = value as WorkerRequest | null
@@ -21,13 +22,33 @@ class MediaPublishWorker {
     try {
       let result: unknown
       if (request.operation === 'initialize') result = await this.initialize(request.payload as Initialization)
+      else if (request.operation === 'parseWord') {
+        const input = request.payload as { bytes?: Uint8Array }
+        if (!this.wordParser) result = { ok: false, error: { message: '当前能力包尚未支持 Word 导入，请更新能力包。' } }
+        else {
+          try {
+            if (!(input?.bytes instanceof Uint8Array) || !input.bytes.length || input.bytes.length > 30 * 1024 * 1024) throw new Error('文件无效')
+            result = { ok: true, data: this.wordParser({ bytes: input.bytes }) }
+          } catch { result = { ok: false, error: { message: 'Word 导入失败，请选择有效且不超过 30 MB 的 .docx 文件。' } } }
+        }
+      }
       else if (request.operation === 'generateAi') {
-        const input = request.payload as { kind: 'text' | 'image' | 'music'; cookie: string; prompt: string }
+        const input = request.payload as { kind: 'text' | 'image' | 'music' | 'article'; cookie: string; prompt: string; stream?: boolean; artifactId?: string }
         const generate = this.generators && Object.hasOwn(this.generators, input.kind) ? this.generators[input.kind] : undefined
         if (!generate) result = { ok: false, error: { message: '当前能力包尚未支持豆包创作，请更新能力包。' } }
         else {
-          try { result = { ok: true, data: await generate({ cookie: input.cookie, prompt: input.prompt, timeoutMs: 600000 }) } }
-          catch { result = { ok: false, error: { message: '豆包生成失败，请检查账号登录状态、额度或创作要求。' } } }
+          try {
+            const output = generate({ cookie: input.cookie, prompt: input.prompt, timeoutMs: 600000, ...(input.artifactId ? { artifactId: input.artifactId } : {}), ...(input.stream ? { stream: true } : {}) })
+            if (input.stream && output && typeof (output as AsyncIterable<unknown>)[Symbol.asyncIterator] === 'function') {
+              let complete: unknown
+              for await (const event of output as AsyncIterable<unknown>) { process.send?.({ type: 'ai-event', id: request.id, event }); if ((event as { type?: string })?.type === 'complete') complete = (event as { result?: unknown }).result }
+              if (!complete) throw new Error('流式创作未返回完整结果。')
+              result = { ok: true, data: complete }
+            } else result = { ok: true, data: await output }
+          } catch (error) {
+            const known = error as { name?: string; message?: string; code?: string }
+            result = { ok: false, error: { message: known?.name === 'DoubaoError' && typeof known.message === 'string' ? known.message : '豆包生成失败，请检查账号登录状态、额度或创作要求。' } }
+          }
         }
       }
       else if (request.operation === 'dispose') {
@@ -58,8 +79,9 @@ class MediaPublishWorker {
     if (bytes.length !== input.entry.bytes || crypto.createHash('sha256').update(bytes).digest('hex') !== input.entry.sha256) throw new Error('摘要不一致')
     const loaded: unknown = require(file)
     if (!loaded || typeof loaded !== 'object') throw new Error('模块无效')
-    const ai = loaded as { generateDoubaoText?: AiFunction; generateDoubaoImages?: AiFunction; generateDoubaoMusic?: AiFunction }
-    this.generators = { text: ai.generateDoubaoText, image: ai.generateDoubaoImages, music: ai.generateDoubaoMusic }
+    const ai = loaded as { generateDoubaoText?: AiFunction; generateDoubaoImages?: AiFunction; generateDoubaoMusic?: AiFunction; readDoubaoArticle?: AiFunction }
+    this.wordParser = (loaded as { parseWordDocument?: (input: { bytes: Uint8Array }) => unknown }).parseWordDocument
+    this.generators = { text: ai.generateDoubaoText, image: ai.generateDoubaoImages, music: ai.generateDoubaoMusic, article: ai.readDoubaoArticle }
     const entry = loaded as { apiVersion?: string; packageVersion?: string; createMediaPlatform?: (config: MediaPlatformConfig) => MediaPlatformService }
     if (entry.apiVersion !== input.apiVersion || entry.packageVersion !== input.version || typeof entry.createMediaPlatform !== 'function') throw new Error('模块版本不一致')
     this.service = entry.createMediaPlatform({
@@ -74,3 +96,4 @@ class MediaPublishWorker {
 const worker = new MediaPublishWorker()
 process.on('message', value => { void worker.receive(value) })
 process.on('disconnect', () => { process.exit(0) })
+

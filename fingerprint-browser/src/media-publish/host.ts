@@ -4,12 +4,13 @@ const fs: typeof import('node:fs/promises') = require('node:fs/promises')
 const path: typeof import('node:path') = require('node:path')
 const crypto: typeof import('node:crypto') = require('node:crypto')
 interface Runtime {
+  parseWord(input: { bytes: Uint8Array }): Promise<unknown>
   readonly available: boolean
   readonly current?: { version: string; apiVersion: string }
   useRelease(input: unknown): Promise<void>
   call<K extends CoreOperation>(input: { operation: K; payload: Parameters<MediaPlatformService[K]>[0] }): Promise<Awaited<ReturnType<MediaPlatformService[K]>>>
   dispose(input: { mode: 'drain' | 'cancel' }): Promise<void>
-  generateAi(input: { kind: string; cookie: string; prompt: string }): Promise<unknown>
+  generateAi(input: { kind: string; cookie: string; prompt: string; stream?: boolean; artifactId?: string }, onAiEvent?: (event: unknown) => void): Promise<unknown>
 }
 type CoreOperation = 'getCapabilities' | 'submitPublish' | 'queryPublishOptions' | 'getPlatformIdentity' | 'getPublishState' | 'cancelPublish' | 'resumePublish' | 'checkPublishStatus'
 interface Packages { initialize(): Promise<void>; check(): Promise<void>; state: { status: string; message: string } }
@@ -52,8 +53,10 @@ class MediaPublishHost {
 
   get available(): boolean { return Boolean(this.runtime?.available) }
 
-  async generateAi(input: { kind: string; cookie: string; prompt: string }): Promise<unknown> {
-    return await this.core().generateAi(input)
+  parseWord(input: { bytes: Uint8Array }): Promise<unknown> { return this.core().parseWord(input) }
+
+  async generateAi(input: { kind: string; cookie: string; prompt: string; stream?: boolean; artifactId?: string }, onAiEvent?: (event: unknown) => void): Promise<unknown> {
+    return await this.core().generateAi(input, onAiEvent)
   }
 
   async initialize(): Promise<void> {
