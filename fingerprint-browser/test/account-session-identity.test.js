@@ -97,9 +97,12 @@ test('X 已授权标签自动保存只推送当前 UID 匹配的会话', async (
 test('未绑定环境的第三方账号标签加载零痕迹守护脚本且不携带私有契约或桌面桥接', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../browser-tabs.js'), 'utf8')
   let preferences
+  let baselineApplied = false
   const tabSession = { setPermissionRequestHandler () {}, setPermissionCheckHandler () {} }
   const sandbox = {
     normalizeUrl: value => value, randomUUID: () => 'test-tab', isPermissionAllowed: () => false,
+    createChromeBaselineProfile: () => ({ id: 'chrome-baseline' }),
+    applyFingerprintConfig: (_session, profile) => { baselineApplied = profile.id === 'chrome-baseline' },
     session: { fromPartition: () => tabSession }, STEALTH_PRELOAD_PATH: 'stealth-preload.js',
     WebContentsView: class {
       constructor (options) {
@@ -115,5 +118,6 @@ test('未绑定环境的第三方账号标签加载零痕迹守护脚本且不�
   await browser.openOrdinary('https://weibo.com/', { kind: 'managed', authType: 'platform' })
   assert.equal(preferences.preload, 'stealth-preload.js')
   assert.equal(preferences.additionalArguments, undefined)
+  assert.equal(baselineApplied, true)
   assert.equal(browser.tabs.get('test-tab').authType, 'platform')
 })

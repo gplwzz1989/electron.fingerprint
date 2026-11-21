@@ -88,6 +88,8 @@ let mockSessionInstance = {
     flushStore: async () => {}
   }
 }
+const fingerprintConfigs = []
+mockSessionInstance.setFingerprintConfig = config => { fingerprintConfigs.push(config) }
 
 const origModuleLoad = Module._load
 Module._load = function (request, parent, isMain) {
@@ -97,7 +99,8 @@ Module._load = function (request, parent, isMain) {
       BrowserWindow: MockBrowserWindow,
       WebContentsView: MockWebContentsView,
       session: {
-        fromPath: () => mockSessionInstance
+        fromPath: () => mockSessionInstance,
+        fromPartition: () => mockSessionInstance
       }
     }
   }
@@ -160,6 +163,16 @@ async function run () {
   const tabBrowser = new TabBrowser(testDir, mockEnvRepo, {
     getWindow: () => mockHostWindow
   })
+
+  const ordinaryResult = await tabBrowser.openOrdinary('https://accounts.google.com/')
+  const ordinaryTab = tabBrowser.getTab(ordinaryResult.tabId)
+  assert.equal(ordinaryTab.view.options.webPreferences.preload, path.join(__dirname, '..', 'stealth-preload.js'), '普通第三方网页必须加载零痕迹守护脚本')
+  assert.equal(ordinaryTab.view.options.webPreferences.additionalArguments, undefined, '普通第三方网页不得携带私有契约参数')
+  assert.equal(fingerprintConfigs.at(-1)?.id, 'chrome-baseline', '无显式指纹时必须应用 Chrome 基线身份')
+  assert.equal(fingerprintConfigs.at(-1)?.modules.ua, true)
+  assert.equal(fingerprintConfigs.at(-1)?.modules.clientHints, true)
+  assert.equal(fingerprintConfigs.at(-1)?.modules.canvas, false)
+  await tabBrowser.close(ordinaryResult.tabId)
 
   // 1. 打开环境标签
   const openResult = await tabBrowser.openEnvironment(mockEnv)

@@ -6,7 +6,7 @@ const { app, BrowserWindow, WebContentsView, session } = require('electron/main'
 const { restoreSessionSnapshot } = require('./session-restore')
 const { applyFingerprintConfig } = require('./runtime-compat')
 const { applyEnvironmentTLSFingerprintConfig } = require('./tls-fingerprint')
-const { ProfileValidationError, normalizeUrl } = require('./profile-store')
+const { ProfileValidationError, getDefaultProfile, normalizeUrl } = require('./profile-store')
 const { createSocks5Proxy } = require('./socks5-proxy')
 const { describeFingerprintProtection } = require('./fingerprint-protection')
 const { generateStealthScript } = require('./stealth-engine')
@@ -123,6 +123,20 @@ function isOAuthAuthorizationUrl (value) {
   } catch {
     return false
   }
+}
+
+function createChromeBaselineProfile () {
+  const profile = getDefaultProfile()
+  const chromiumVersion = process.versions.chrome || '138.0.0.0'
+  const chromiumMajor = Number(chromiumVersion.split('.')[0])
+  profile.id = 'chrome-baseline'
+  profile.browser.chromiumMajor = chromiumMajor
+  profile.browser.userAgent = `Mozilla/5.0 (${process.platform === 'win32' ? 'Windows NT 10.0; Win64; x64' : process.platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10_15_7' : 'X11; Linux x86_64'}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromiumVersion} Safari/537.36`
+  profile.hardware.platform = process.platform === 'win32' ? 'Win32' : process.platform === 'darwin' ? 'MacIntel' : 'Linux x86_64'
+  for (const name of Object.keys(profile.modules)) profile.modules[name] = false
+  profile.modules.ua = true
+  profile.modules.clientHints = true
+  return profile
 }
 
 class TabBrowser {
@@ -448,11 +462,13 @@ class TabBrowser {
     const kind = options.kind === 'managed' ? 'managed' : 'ordinary'
     const tabSession = options.session || session.fromPartition(kind === 'ordinary' ? 'persist:ordinary-browser' : `persist:managed-${randomUUID()}`)
     this.onSessionCreated(tabSession)
+    const isThirdPartyPage = kind === 'ordinary' || Boolean(options.authType || options.ownerEnvironmentId)
+    if (isThirdPartyPage) applyFingerprintConfig(tabSession, createChromeBaselineProfile(), { allowMissingCapabilitiesQuery: true })
     tabSession.setPermissionRequestHandler((_contents, permission, callback) => callback(isPermissionAllowed(permission)))
     tabSession.setPermissionCheckHandler((_contents, permission) => isPermissionAllowed(permission))
     if (kind === 'ordinary' || options.authType) await this.extensionManager?.attachSession(tabSession)
     // 未绑定环境的账号授权同样属于第三方页面：加载零痕迹守护脚本，但不注入桌面桥接或私有契约参数。
-    const view = new WebContentsView({ webPreferences: { session: tabSession, contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false, ...(kind === 'managed' && !options.authType ? { preload: path.join(__dirname, 'desktop-preload.js'), additionalArguments: bridgeArguments() } : (options.authType || options.ownerEnvironmentId) ? { preload: STEALTH_PRELOAD_PATH } : {}) } })
+    const view = new WebContentsView({ webPreferences: { session: tabSession, contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false, ...(kind === 'managed' && !options.authType ? { preload: path.join(__dirname, 'desktop-preload.js'), additionalArguments: bridgeArguments() } : isThirdPartyPage ? { preload: STEALTH_PRELOAD_PATH } : {}) } })
     const contents = view.webContents
     const pinnedTitle = options.name ? String(options.name).trim() : null
     const authType = options.authType || null
@@ -650,6 +666,9 @@ class TabBrowser {
         const targetUA = snapshot.fingerprint?.browser?.userAgent ||
           `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome || '138.0.0.0'} Safari/537.36`
         if (typeof tabSession.setUserAgent === 'function') tabSession.setUserAgent(targetUA)
+      } else {
+        const fingerprintWarning = applyFingerprintConfig(tabSession, createChromeBaselineProfile(), { allowMissingCapabilitiesQuery: true })
+        warning = [tlsWarning, fingerprintWarning].filter(Boolean).join('；')
       }
     await this.extensionManager?.attachSession(tabSession)
     const view = new WebContentsView({ webPreferences: {
