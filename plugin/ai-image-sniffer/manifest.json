@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "AI生图嗅探与SaaS同步助手",
+  "version": "1.0.0",
+  "description": "智能嗅探 ChatGPT、Midjourney、豆包、即梦、通义万相、FLUX 等主流 AI 网页版生成的图片，支持 Prompt 提取、批量下载与一键推送到 SaaS 素材库。",
+  "permissions": [
+    "storage",
+    "activeTab",
+    "downloads"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "AI 生图嗅探助手"
+  },
+  "background": {
+    "service_worker": "background/background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content/content.js"],
+      "css": ["content/content.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -1105,6 +1105,69 @@ function registerIpc () {
     return { ok: true, data: { fileName: savedName } }
   })
 
+  handle('media:download-online-resource', async (event, input) => {
+    if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以下载或保存本地资源。')
+    try {
+      const directory = path.join(app.getPath('userData'), 'media-assets')
+      await fs.mkdir(directory, { recursive: true })
+
+      let buffer
+      let mime = ''
+      let ext = 'png'
+      const extensions = {
+        'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif',
+        'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/mp4': 'm4a', 'audio/aac': 'aac',
+        'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/ogg': 'ogg', 'audio/webm': 'webm',
+        'video/mp4': 'mp4', 'video/webm': 'webm'
+      }
+
+      if (typeof input?.base64 === 'string' && input.base64.trim()) {
+        buffer = Buffer.from(input.base64.trim(), 'base64')
+        mime = typeof input?.mimeType === 'string' ? input.mimeType.toLowerCase() : 'image/png'
+        ext = extensions[mime] || 'png'
+      } else {
+        const urlStr = typeof input?.url === 'string' ? input.url.trim() : ''
+        if (!urlStr) throw new MediaClientError('INVALID_INPUT', '请提供有效的在线资源 URL 地址。')
+        let parsedUrl
+        try { parsedUrl = new URL(urlStr) } catch { throw new MediaClientError('INVALID_INPUT', '资源地址格式无效。') }
+        if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') throw new MediaClientError('INVALID_INPUT', '只支持 HTTP/HTTPS 协议资源。')
+
+        const response = await fetch(parsedUrl, { redirect: 'follow', signal: AbortSignal.timeout(60000) })
+        if (!response.ok) throw new MediaClientError('DOWNLOAD_FAILED', `下载资源失败: HTTP ${response.status}`)
+        mime = (response.headers.get('content-type')?.split(';')[0] || '').toLowerCase()
+        ext = extensions[mime] || path.extname(parsedUrl.pathname).replace(/^\./, '') || 'png'
+        buffer = Buffer.from(await response.arrayBuffer())
+      }
+
+      if (buffer.byteLength > 100 * 1024 * 1024) throw new MediaClientError('INVALID_INPUT', '资源文件不能超过 100 MB。')
+
+      let requested = (typeof input?.filename === 'string' ? input.filename : '').replace(/[\x00-\x1f<>:"/\\|?*]/g, '_').trim()
+      if (!requested) {
+        requested = `res_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${ext}`
+      } else if (!path.extname(requested)) {
+        requested = `${requested}.${ext}`
+      }
+      requested = path.basename(requested)
+
+      const localPath = path.join(directory, requested)
+      await fs.writeFile(localPath, buffer)
+      mediaPublishHost?.allowLocalFile(localPath)
+
+      return {
+        ok: true,
+        data: {
+          localPath,
+          fileName: requested,
+          byteLength: buffer.byteLength,
+          mimeType: mime || 'application/octet-stream',
+          url: `local-media://local/?path=${encodeURIComponent(localPath)}`
+        }
+      }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : '下载或保存本地资源失败。' }
+    }
+  })
+
   async function executeLaunchEncrypted (event, payload) {
     try {
       assertTrusted(event)

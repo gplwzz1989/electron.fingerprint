@@ -1,0 +1,8 @@
+/* Content Script 最小独立样式 */
+.ai-sniffer-capsule-host {
+  all: initial;
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  z-index: 2147483640;
+}

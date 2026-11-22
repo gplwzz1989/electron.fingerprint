@@ -102,6 +102,7 @@ contextBridge.exposeInMainWorld('desktopBridge', {
   readDoubaoImage: input => ipcRenderer.invoke('ai-create:image', input),
   readDoubaoMedia: input => ipcRenderer.invoke('ai-create:media', input),
   downloadDoubaoMedia: input => ipcRenderer.invoke('ai-create:download-media', input),
+  downloadOnlineResource: input => ipcRenderer.invoke('media:download-online-resource', input),
   readMediaPublish: input => ipcRenderer.invoke('media-publish:read', input),
   cancelMediaPublish: input => ipcRenderer.invoke('media-publish:cancel', input),
   resumeMediaPublish: input => ipcRenderer.invoke('media-publish:resume', input),
