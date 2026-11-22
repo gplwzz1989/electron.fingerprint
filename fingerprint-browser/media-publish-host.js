@@ -12,6 +12,7 @@ const crypto                               = require('node:crypto')
                                                                                                                                                                 
                                                              
                                                                                                                                                                     
+                                                                                               
  
                                                                                                                                                                                        
                                                                                                                       
@@ -58,6 +59,10 @@ class MediaPublishHost {
 
   async generateAi(input                                                                                         , onAiEvent                           )                   {
     return await this.core().generateAi(input, onAiEvent)
+  }
+
+  deleteDoubaoConversation(input                                            )                   {
+    return this.core().deleteDoubaoConversation(input)
   }
 
   async initialize()                {

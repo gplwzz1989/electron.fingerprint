@@ -98,6 +98,7 @@ contextBridge.exposeInMainWorld('desktopBridge', {
   queryMediaPublishOptions: input => ipcRenderer.invoke('media-publish:options', input),
   generateDoubao: input => ipcRenderer.invoke('ai-create:generate', input),
   readDoubaoArticle: input => ipcRenderer.invoke('ai-create:read-article', input),
+  deleteDoubaoConversation: input => ipcRenderer.invoke('ai-create:delete-conversation', input),
   onDoubaoEvent: listener => { const callback = (_event, value) => listener(value); ipcRenderer.on('ai-create:event', callback); return () => ipcRenderer.removeListener('ai-create:event', callback) },
   readDoubaoImage: input => ipcRenderer.invoke('ai-create:image', input),
   readDoubaoMedia: input => ipcRenderer.invoke('ai-create:media', input),

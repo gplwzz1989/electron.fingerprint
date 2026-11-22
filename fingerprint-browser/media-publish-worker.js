@@ -7,8 +7,9 @@ const path                             = require('node:path')
 
 const operations = ['getCapabilities', 'submitPublish', 'queryPublishOptions', 'getPlatformIdentity', 'getPublishState', 'cancelPublish', 'resumePublish', 'checkPublishStatus']         
                                               
-                                                                                                                                          
+                                                                                                                                                                       
                                                                                                                                                                  
+                                                                                                                            
                                                                                                                                                                                               
 
 class MediaPublishWorker {
@@ -16,6 +17,7 @@ class MediaPublishWorker {
           initializing = false
           generators                                                                      
           wordParser                                            
+          conversationDeleter                             
 
   async receive(value         )                {
     const request = value                        
@@ -31,6 +33,19 @@ class MediaPublishWorker {
             if (!(input?.bytes instanceof Uint8Array) || !input.bytes.length || input.bytes.length > 30 * 1024 * 1024) throw new Error('文件无效')
             result = { ok: true, data: this.wordParser({ bytes: input.bytes }) }
           } catch { result = { ok: false, error: { message: 'Word 导入失败，请选择有效且不超过 30 MB 的 .docx 文件。' } } }
+        }
+      }
+      else if (request.operation === 'deleteDoubaoConversation') {
+        const input = request.payload                                                
+        if (!this.conversationDeleter) result = { ok: false, error: { message: '当前能力包尚未支持删除会话，请更新能力包。' } }
+        else if (typeof input?.cookie !== 'string' || !input.cookie || typeof input?.conversationId !== 'string' || !/^[a-zA-Z0-9]{6,40}$/.test(input.conversationId)) {
+          result = { ok: false, error: { message: '会话删除参数无效。' } }
+        } else {
+          try { result = { ok: true, data: await this.conversationDeleter({ cookie: input.cookie, conversationId: input.conversationId, timeoutMs: 60000 }) } }
+          catch (error) {
+            const known = error                                       
+            result = { ok: false, error: { message: known?.name === 'DoubaoError' && typeof known.message === 'string' ? known.message : '删除豆包会话失败，请检查账号登录状态后重试。' } }
+          }
         }
       }
       else if (request.operation === 'generateAi') {
@@ -80,8 +95,9 @@ class MediaPublishWorker {
     if (bytes.length !== input.entry.bytes || crypto.createHash('sha256').update(bytes).digest('hex') !== input.entry.sha256) throw new Error('摘要不一致')
     const loaded          = require(file)
     if (!loaded || typeof loaded !== 'object') throw new Error('模块无效')
-    const ai = loaded                                                                                                                                            
+    const ai = loaded                                                                                                                                                                                                   
     this.wordParser = (loaded                                                                     ).parseWordDocument
+    this.conversationDeleter = ai.deleteDoubaoConversation
     this.generators = { text: ai.generateDoubaoText, image: ai.generateDoubaoImages, music: ai.generateDoubaoMusic, article: ai.readDoubaoArticle }
     const entry = loaded                                                                                                                                 
     if (entry.apiVersion !== input.apiVersion || entry.packageVersion !== input.version || typeof entry.createMediaPlatform !== 'function') throw new Error('模块版本不一致')

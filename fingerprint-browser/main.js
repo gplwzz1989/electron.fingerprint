@@ -998,6 +998,29 @@ function registerIpc () {
   handle('application:prepare-launch', async (event, payload) => ({ ok: true, ...encryptedLaunchRequests.prepare(event.sender, payload) }))
   handle('ai-create:generate', (event, input) => executeAiRequest(event, input))
   handle('ai-create:read-article', (event, input) => executeAiRequest(event, input, true))
+  handle('ai-create:delete-conversation', (event, input) => executeDeleteConversation(event, input))
+  async function executeDeleteConversation (event, input) {
+    if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以调用创作功能。')
+    if (!mediaPublishHost?.available) throw new MediaClientError('CAPABILITY_UNAVAILABLE', '创作能力尚未就绪。')
+    if (typeof input?.conversationId !== 'string' || !/^[a-zA-Z0-9]{6,40}$/.test(input.conversationId)) throw new MediaClientError('INVALID_INPUT', '待删除的会话编号无效。')
+    const { profile } = encryptedLaunchRequests.consume(event.sender, input)
+    let url
+    try { url = new URL(profile.url) } catch {}
+    if (url?.protocol !== 'https:' || url.port || !['doubao.com', 'www.doubao.com'].includes(url.hostname) || !Array.isArray(profile.session?.cookies)) throw new MediaClientError('INVALID_INPUT', '请选择已保存登录状态的豆包账号。')
+    const now = Date.now() / 1000
+    const cookie = profile.session.cookies.filter(item => {
+      const domain = String(item.domain || '').toLowerCase()
+      const target = 'www.doubao.com'
+      const path = item.path || '/'
+      return (domain.replace(/^\./, '') === target || (domain === '.doubao.com' && item.hostOnly !== true) || (domain === 'doubao.com' && item.hostOnly === false)) &&
+        (!item.expirationDate || item.expirationDate > now) &&
+        (path === '/' || '/chat/completion' === path || '/chat/completion'.startsWith(path.endsWith('/') ? path : path + '/')) &&
+        typeof item.name === 'string' && /^[\w!#$%&'*+.^|~-]+$/.test(item.name) &&
+        typeof item.value === 'string' && !/[;\r\n]/.test(item.value)
+    }).sort((a, b) => (b.path?.length || 0) - (a.path?.length || 0)).map(item => item.name + '=' + item.value).join('; ')
+    if (!cookie) throw new MediaClientError('AUTH_EXPIRED', '豆包登录状态为空，请重新授权。')
+    return await mediaPublishHost.deleteDoubaoConversation({ cookie, conversationId: input.conversationId })
+  }
   async function executeAiRequest (event, input, readArticle = false) {
     if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以调用创作功能。')
     if (!mediaPublishHost?.available) throw new MediaClientError('CAPABILITY_UNAVAILABLE', '创作能力尚未就绪。')

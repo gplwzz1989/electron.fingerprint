@@ -6,8 +6,9 @@ const path: typeof import('node:path') = require('node:path')
 
 const operations = ['getCapabilities', 'submitPublish', 'queryPublishOptions', 'getPlatformIdentity', 'getPublishState', 'cancelPublish', 'resumePublish', 'checkPublishStatus'] as const
 type CoreOperation = typeof operations[number]
-interface WorkerRequest { id: string; operation: CoreOperation | 'initialize' | 'dispose' | 'generateAi' | 'parseWord'; payload: unknown }
+interface WorkerRequest { id: string; operation: CoreOperation | 'initialize' | 'dispose' | 'generateAi' | 'parseWord' | 'deleteDoubaoConversation'; payload: unknown }
 type AiFunction = (input: { cookie: string; prompt: string; timeoutMs: number; stream?: true; artifactId?: string }) => Promise<unknown> | AsyncIterable<unknown>
+type ConversationDeleteFunction = (input: { cookie: string; conversationId: string; timeoutMs: number }) => Promise<unknown>
 interface Initialization { directory: string; entry: { file: string; sha256: string; bytes: number }; version: string; apiVersion: string; stateDirectory: string; encryptionKey: Uint8Array }
 
 class MediaPublishWorker {
@@ -15,6 +16,7 @@ class MediaPublishWorker {
   private initializing = false
   private generators?: Partial<Record<'text' | 'image' | 'music' | 'article', AiFunction>>
   private wordParser?: (input: { bytes: Uint8Array }) => unknown
+  private conversationDeleter?: ConversationDeleteFunction
 
   async receive(value: unknown): Promise<void> {
     const request = value as WorkerRequest | null
@@ -30,6 +32,19 @@ class MediaPublishWorker {
             if (!(input?.bytes instanceof Uint8Array) || !input.bytes.length || input.bytes.length > 30 * 1024 * 1024) throw new Error('文件无效')
             result = { ok: true, data: this.wordParser({ bytes: input.bytes }) }
           } catch { result = { ok: false, error: { message: 'Word 导入失败，请选择有效且不超过 30 MB 的 .docx 文件。' } } }
+        }
+      }
+      else if (request.operation === 'deleteDoubaoConversation') {
+        const input = request.payload as { cookie?: string; conversationId?: string }
+        if (!this.conversationDeleter) result = { ok: false, error: { message: '当前能力包尚未支持删除会话，请更新能力包。' } }
+        else if (typeof input?.cookie !== 'string' || !input.cookie || typeof input?.conversationId !== 'string' || !/^[a-zA-Z0-9]{6,40}$/.test(input.conversationId)) {
+          result = { ok: false, error: { message: '会话删除参数无效。' } }
+        } else {
+          try { result = { ok: true, data: await this.conversationDeleter({ cookie: input.cookie, conversationId: input.conversationId, timeoutMs: 60000 }) } }
+          catch (error) {
+            const known = error as { name?: string; message?: string }
+            result = { ok: false, error: { message: known?.name === 'DoubaoError' && typeof known.message === 'string' ? known.message : '删除豆包会话失败，请检查账号登录状态后重试。' } }
+          }
         }
       }
       else if (request.operation === 'generateAi') {
@@ -79,8 +94,9 @@ class MediaPublishWorker {
     if (bytes.length !== input.entry.bytes || crypto.createHash('sha256').update(bytes).digest('hex') !== input.entry.sha256) throw new Error('摘要不一致')
     const loaded: unknown = require(file)
     if (!loaded || typeof loaded !== 'object') throw new Error('模块无效')
-    const ai = loaded as { generateDoubaoText?: AiFunction; generateDoubaoImages?: AiFunction; generateDoubaoMusic?: AiFunction; readDoubaoArticle?: AiFunction }
+    const ai = loaded as { generateDoubaoText?: AiFunction; generateDoubaoImages?: AiFunction; generateDoubaoMusic?: AiFunction; readDoubaoArticle?: AiFunction; deleteDoubaoConversation?: ConversationDeleteFunction }
     this.wordParser = (loaded as { parseWordDocument?: (input: { bytes: Uint8Array }) => unknown }).parseWordDocument
+    this.conversationDeleter = ai.deleteDoubaoConversation
     this.generators = { text: ai.generateDoubaoText, image: ai.generateDoubaoImages, music: ai.generateDoubaoMusic, article: ai.readDoubaoArticle }
     const entry = loaded as { apiVersion?: string; packageVersion?: string; createMediaPlatform?: (config: MediaPlatformConfig) => MediaPlatformService }
     if (entry.apiVersion !== input.apiVersion || entry.packageVersion !== input.version || typeof entry.createMediaPlatform !== 'function') throw new Error('模块版本不一致')

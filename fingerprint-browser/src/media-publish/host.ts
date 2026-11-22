@@ -11,6 +11,7 @@ interface Runtime {
   call<K extends CoreOperation>(input: { operation: K; payload: Parameters<MediaPlatformService[K]>[0] }): Promise<Awaited<ReturnType<MediaPlatformService[K]>>>
   dispose(input: { mode: 'drain' | 'cancel' }): Promise<void>
   generateAi(input: { kind: string; cookie: string; prompt: string; stream?: boolean; artifactId?: string }, onAiEvent?: (event: unknown) => void): Promise<unknown>
+  deleteDoubaoConversation(input: { cookie: string; conversationId: string }): Promise<unknown>
 }
 type CoreOperation = 'getCapabilities' | 'submitPublish' | 'queryPublishOptions' | 'getPlatformIdentity' | 'getPublishState' | 'cancelPublish' | 'resumePublish' | 'checkPublishStatus'
 interface Packages { initialize(): Promise<void>; check(): Promise<void>; state: { status: string; message: string } }
@@ -57,6 +58,10 @@ class MediaPublishHost {
 
   async generateAi(input: { kind: string; cookie: string; prompt: string; stream?: boolean; artifactId?: string }, onAiEvent?: (event: unknown) => void): Promise<unknown> {
     return await this.core().generateAi(input, onAiEvent)
+  }
+
+  deleteDoubaoConversation(input: { cookie: string; conversationId: string }): Promise<unknown> {
+    return this.core().deleteDoubaoConversation(input)
   }
 
   async initialize(): Promise<void> {

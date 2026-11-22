@@ -64,6 +64,7 @@
 | `generateDoubao({requestId,envelope,kind,prompt,stream?})` | 固定首页使用账户启动接口签发的一次性加密信封调用豆包创作。桌面解封后仅向独立能力进程传入豆包 Cookie；`stream: true` 时通过 `onDoubaoEvent(listener)` 推送生成事件，最终仍返回完整结果。 |
 | `importWordDocument({bytes})` | 仅固定首页向已校验的 Node 能力进程提交用户选择的 `.docx` 字节（上限 30 MB）。客户端不接受任意路径；包内解析正文及图片，不需要平台 Cookie 或网络。 |
 | `readDoubaoArticle({requestId,envelope,artifactId})` | 固定首页复用账号加密信封读取既有写作附件。独立能力包完成授权、Word 导出和解析；返回 `complete:true` 的全文、HTML 与嵌入图片，不重新创作。 |
+| `deleteDoubaoConversation({requestId,envelope,conversationId})` | 固定首页使用新的一次性加密信封，删除本次创作刚新建的豆包会话。桌面仅向独立能力进程传入豆包 Cookie 和单个会话编号，能力包按官方接口删除（`delete_all` 恒为 false），不触碰历史会话。信封一次性消费，需重新走 `prepareLaunch` 与账户启动接口获取。 |
 | `onDoubaoEvent(listener)` | 监听固定首页豆包流式生成事件，返回取消监听函数。 |
 | `readDoubaoMedia({url})` | 客户端校验豆包媒体 CDN 来源后读取图片或音乐字节，供页面通过 Blob 下载到本地。 |
 | `readDoubaoImage({url})` | 固定首页读取豆包生成图片，桌面校验 CDN 来源及媒体类型，并限制为 20 MB。SaaS 通过既有发布素材接口保存。 |

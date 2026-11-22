@@ -93,6 +93,14 @@ class MediaNodeRuntime {
     finally { this.activateWhenIdle() }
   }
 
+  async deleteDoubaoConversation(payload: { cookie: string; conversationId: string }): Promise<unknown> {
+    if (this.switching) await this.switching
+    if (!this.available && this.candidate) await this.activate()
+    if (!this.available || this.stopping) throw new Error('会话删除能力尚未就绪。')
+    try { return await this.rpc({ operation: 'deleteDoubaoConversation', payload }) }
+    finally { this.activateWhenIdle() }
+  }
+
   private activate(): Promise<void> {
     if (this.switching) return this.switching
     const candidate = this.candidate
