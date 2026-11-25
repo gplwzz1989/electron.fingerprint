@@ -20,6 +20,7 @@ const { PlatformPackageManager } = require('./platform-package-manager')
 let platformPackages
 let platformRuntime
 const { MediaPublishHost, MediaClientError } = require('./media-publish-host')
+const { ChatGPTImageBrowser } = require('./media-publish-chatgpt-browser')
 let mediaPublishHost
 const { TabBrowser } = require('./browser-tabs')
 const { ExtensionManager } = require('./extension-manager')
@@ -997,8 +998,10 @@ function registerIpc () {
   })
   handle('application:prepare-launch', async (event, payload) => ({ ok: true, ...encryptedLaunchRequests.prepare(event.sender, payload) }))
   handle('ai-create:generate', (event, input) => executeAiRequest(event, input))
+  handle('ai-create:generate-chatgpt-image', (event, input) => executeChatGPTImageRequest(event, input))
   handle('ai-create:read-article', (event, input) => executeAiRequest(event, input, true))
   handle('ai-create:delete-conversation', (event, input) => executeDeleteConversation(event, input))
+  handle('ai-create:delete-chatgpt-conversation', (event, input) => executeDeleteChatGPTConversation(event, input))
   async function executeDeleteConversation (event, input) {
     if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以调用创作功能。')
     if (!mediaPublishHost?.available) throw new MediaClientError('CAPABILITY_UNAVAILABLE', '创作能力尚未就绪。')
@@ -1020,6 +1023,103 @@ function registerIpc () {
     }).sort((a, b) => (b.path?.length || 0) - (a.path?.length || 0)).map(item => item.name + '=' + item.value).join('; ')
     if (!cookie) throw new MediaClientError('AUTH_EXPIRED', '豆包登录状态为空，请重新授权。')
     return await mediaPublishHost.deleteDoubaoConversation({ cookie, conversationId: input.conversationId })
+  }
+  async function executeDeleteChatGPTConversation (event, input) {
+    if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以调用创作功能。')
+    if (typeof input?.conversationId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(input.conversationId)) throw new MediaClientError('INVALID_INPUT', '待删除的 ChatGPT 会话编号无效。')
+    const previousActiveId = tabBrowser.activeId
+    const launch = await executeLaunchEncrypted(event, { ...input, capabilities: [], allowedOrigins: ['https://chatgpt.com'] })
+    if (!launch?.ok || typeof launch.environmentId !== 'string' || typeof launch.tabId !== 'string') throw new MediaClientError('ENV_LAUNCH_FAILED', launch?.error || '无法打开 ChatGPT 账号以清理临时会话。')
+    const environment = environmentRepository.get(launch.environmentId)
+    if (!environment) throw new MediaClientError('ENVIRONMENT_NOT_FOUND', 'ChatGPT 浏览器环境不存在，请重新选择账号。')
+    let tabId
+    try {
+      if (launch.reused) {
+        const policy = capabilityRegistry.normalize({ capabilities: [], allowedOrigins: ['https://chatgpt.com'] })
+        tabId = (await tabBrowser.openPage(environment, randomUUID(), 'https://chatgpt.com/', policy, undefined, { waitForPageLoad: false })).tabId
+      } else {
+        tabId = launch.tabId
+        await tabBrowser.navigate({ id: tabId, url: 'https://chatgpt.com/', action: 'load' })
+      }
+      const tab = tabBrowser.getTab(tabId)
+      if (!tab?.view?.webContents) throw new MediaClientError('TAB_UNAVAILABLE', 'ChatGPT 页面未能打开，请重试。')
+      let pageUrl
+      try { pageUrl = new URL(tab.view.webContents.getURL()) } catch { throw new MediaClientError('TAB_UNAVAILABLE', 'ChatGPT 页面尚未完成加载，请稍后重试。') }
+      if (pageUrl.protocol !== 'https:' || pageUrl.port || !['chatgpt.com', 'chat.openai.com'].includes(pageUrl.hostname)) throw new MediaClientError('INVALID_INPUT', '所选账号不是 ChatGPT 网站账号。')
+      tabBrowser.select(tabId)
+      const browser = new ChatGPTImageBrowser({ webContents: tab.view.webContents, humanoidClick, humanoidType })
+      if (!await browser.deleteConversation(input.conversationId)) throw new MediaClientError('DELETE_FAILED', 'ChatGPT 未确认删除本次临时会话。')
+      return { ok: true, data: { deleted: true } }
+    } finally {
+      if (tabId && tabBrowser.getTab(tabId)) await tabBrowser.close(tabId).catch(() => {})
+      if (!launch.reused) await tabBrowser.closeEnvironment(launch.environmentId).catch(() => {})
+      if (previousActiveId && tabBrowser.getTab(previousActiveId)) tabBrowser.select(previousActiveId)
+      else tabBrowser.selectDashboard()
+    }
+  }
+  async function executeChatGPTImageRequest (event, input) {
+    if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以调用创作功能。')
+    if (input?.kind !== 'image' || typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 10000) throw new MediaClientError('INVALID_INPUT', '请输入一万字以内的图片创作要求。')
+    const previousActiveId = tabBrowser.activeId
+    const launch = await executeLaunchEncrypted(event, { ...input, capabilities: [], allowedOrigins: ['https://chatgpt.com'] })
+    if (!launch?.ok || typeof launch.environmentId !== 'string' || typeof launch.tabId !== 'string') throw new MediaClientError('ENV_LAUNCH_FAILED', launch?.error || '无法打开 ChatGPT 账号，请检查登录状态后重试。')
+    const environment = environmentRepository.get(launch.environmentId)
+    if (!environment) throw new MediaClientError('ENVIRONMENT_NOT_FOUND', 'ChatGPT 浏览器环境不存在，请重新选择账号。')
+    const policy = capabilityRegistry.normalize({ capabilities: [], allowedOrigins: ['https://chatgpt.com'] })
+    let temporaryTabId
+    let result
+    try {
+      if (launch.reused) {
+        const opened = await tabBrowser.openPage(environment, randomUUID(), 'https://chatgpt.com/', policy, undefined, { waitForPageLoad: false })
+        temporaryTabId = opened.tabId
+      } else {
+        temporaryTabId = launch.tabId
+        await tabBrowser.navigate({ id: temporaryTabId, url: 'https://chatgpt.com/', action: 'load' })
+      }
+      const tab = tabBrowser.getTab(temporaryTabId)
+      if (!tab?.view?.webContents) throw new MediaClientError('TAB_UNAVAILABLE', 'ChatGPT 页面未能打开，请重试。')
+      let pageUrl
+      try { pageUrl = new URL(tab.view.webContents.getURL()) } catch { throw new MediaClientError('TAB_UNAVAILABLE', 'ChatGPT 页面尚未完成加载，请稍后重试。') }
+      if (pageUrl.protocol !== 'https:' || pageUrl.port || !['chatgpt.com', 'chat.openai.com'].includes(pageUrl.hostname)) throw new MediaClientError('INVALID_INPUT', '所选账号不是 ChatGPT 网站账号。')
+      tabBrowser.select(temporaryTabId)
+      const browser = new ChatGPTImageBrowser({ webContents: tab.view.webContents, humanoidClick, humanoidType })
+      const generated = await browser.generate({ prompt: input.prompt.trim(), timeoutMs: 600000, onEvent: progress => { if (input.stream === true && !event.sender.isDestroyed()) event.sender.send('ai-create:chatgpt-event', progress) } })
+      if (!generated.images.length) throw new MediaClientError('INCOMPLETE_RESPONSE', 'ChatGPT 没有返回可用图片。')
+      const cookies = await tab.view.webContents.session.cookies.get({ url: 'https://chatgpt.com' })
+      const cookie = cookies.filter(item => typeof item.name === 'string' && typeof item.value === 'string' && !/[;\r\n]/.test(item.value)).map(item => item.name + '=' + item.value).join('; ')
+      let images = generated.images
+      if (cookie && mediaPublishHost?.available) {
+        try {
+          const assets = await mediaPublishHost.readChatGPTImages({ cookie, conversationId: generated.conversationId })
+          if (assets?.ok && Array.isArray(assets.data?.images) && assets.data.images.length) {
+            images = assets.data.images.map(image => {
+              const url = `data:${image.mimeType};base64,${image.base64}`
+              return { id: `chatgpt-${image.id}`, url, originalUrl: url, previewUrl: url }
+            })
+          }
+        } catch {}
+      }
+      if (input.stream === true && !event.sender.isDestroyed()) for (const image of images) event.sender.send('ai-create:chatgpt-event', { type: 'image', image })
+      let deleted = false
+      if (cookie && mediaPublishHost?.available) {
+        try {
+          const cleanup = await mediaPublishHost.deleteChatGPTConversation({ cookie, conversationId: generated.conversationId })
+          deleted = cleanup?.ok === true && cleanup?.data?.deleted === true
+        } catch {}
+      }
+      if (!deleted) deleted = await browser.deleteConversation(generated.conversationId)
+      if (!deleted && !event.sender.isDestroyed()) event.sender.send('ai-create:chatgpt-event', { type: 'progress', message: '图片已取回，但 ChatGPT 未确认删除临时会话。' })
+      result = {
+        platform: 'chatgpt', text: '', images, music: [], conversationDeleted: deleted,
+        ...deleted ? {} : { conversation: { id: generated.conversationId } }
+      }
+    } finally {
+      if (temporaryTabId && tabBrowser.getTab(temporaryTabId)) await tabBrowser.close(temporaryTabId).catch(() => {})
+      if (!launch.reused) await tabBrowser.closeEnvironment(launch.environmentId).catch(() => {})
+      if (previousActiveId && tabBrowser.getTab(previousActiveId)) tabBrowser.select(previousActiveId)
+      else tabBrowser.selectDashboard()
+    }
+    return { ok: true, data: result }
   }
   async function executeAiRequest (event, input, readArticle = false) {
     if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以调用创作功能。')
@@ -2415,9 +2515,28 @@ async function start () {
           'file:',
           'devtools:'
         ].filter(Boolean)
+        if (clientConfig?.appUrl) {
+          try {
+            const parsedApp = new URL(clientConfig.appUrl)
+            if (parsedApp.hostname === '127.0.0.1') {
+              allowedOrigins.push(clientConfig.appUrl.replace('127.0.0.1', 'localhost'))
+            } else if (parsedApp.hostname === 'localhost') {
+              allowedOrigins.push(clientConfig.appUrl.replace('localhost', '127.0.0.1'))
+            }
+          } catch {}
+        }
         const isAllowed = !referrer || allowedOrigins.some(origin => referrer.startsWith(origin))
         if (!isAllowed) return new Response('Forbidden', { status: 403 })
-        return await net.fetch(pathToFileURL(filePath).toString())
+        const res = await net.fetch(pathToFileURL(filePath).toString())
+        const headers = new Headers(res.headers)
+        headers.set('Access-Control-Allow-Origin', '*')
+        headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS')
+        headers.set('Cross-Origin-Resource-Policy', 'cross-origin')
+        return new Response(res.body, {
+          status: res.status,
+          statusText: res.statusText,
+          headers
+        })
       } catch {
         return new Response('File not found', { status: 404 })
       }
@@ -2603,103 +2722,3 @@ app.on('before-quit', event => {
 
 app.on('second-instance', () => { void activateClient() })
 startup = start()
-const { ChatGPTImageBrowser } = require('./media-publish-chatgpt-browser')
-  handle('ai-create:generate-chatgpt-image', (event, input) => executeChatGPTImageRequest(event, input))
-  handle('ai-create:delete-chatgpt-conversation', (event, input) => executeDeleteChatGPTConversation(event, input))
-  async function executeDeleteChatGPTConversation (event, input) {
-    if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以调用创作功能。')
-    if (typeof input?.conversationId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(input.conversationId)) throw new MediaClientError('INVALID_INPUT', '待删除的 ChatGPT 会话编号无效。')
-    const previousActiveId = tabBrowser.activeId
-    const launch = await executeLaunchEncrypted(event, { ...input, capabilities: [], allowedOrigins: ['https://chatgpt.com'] })
-    if (!launch?.ok || typeof launch.environmentId !== 'string' || typeof launch.tabId !== 'string') throw new MediaClientError('ENV_LAUNCH_FAILED', launch?.error || '无法打开 ChatGPT 账号以清理临时会话。')
-    const environment = environmentRepository.get(launch.environmentId)
-    if (!environment) throw new MediaClientError('ENVIRONMENT_NOT_FOUND', 'ChatGPT 浏览器环境不存在，请重新选择账号。')
-    let tabId
-    try {
-      if (launch.reused) {
-        const policy = capabilityRegistry.normalize({ capabilities: [], allowedOrigins: ['https://chatgpt.com'] })
-        tabId = (await tabBrowser.openPage(environment, randomUUID(), 'https://chatgpt.com/', policy, undefined, { waitForPageLoad: false })).tabId
-      } else {
-        tabId = launch.tabId
-        await tabBrowser.navigate({ id: tabId, url: 'https://chatgpt.com/', action: 'load' })
-      }
-      const tab = tabBrowser.getTab(tabId)
-      if (!tab?.view?.webContents) throw new MediaClientError('TAB_UNAVAILABLE', 'ChatGPT 页面未能打开，请重试。')
-      let pageUrl
-      try { pageUrl = new URL(tab.view.webContents.getURL()) } catch { throw new MediaClientError('TAB_UNAVAILABLE', 'ChatGPT 页面尚未完成加载，请稍后重试。') }
-      if (pageUrl.protocol !== 'https:' || pageUrl.port || !['chatgpt.com', 'chat.openai.com'].includes(pageUrl.hostname)) throw new MediaClientError('INVALID_INPUT', '所选账号不是 ChatGPT 网站账号。')
-      tabBrowser.select(tabId)
-      const browser = new ChatGPTImageBrowser({ webContents: tab.view.webContents, humanoidClick, humanoidType })
-      if (!await browser.deleteConversation(input.conversationId)) throw new MediaClientError('DELETE_FAILED', 'ChatGPT 未确认删除本次临时会话。')
-      return { ok: true, data: { deleted: true } }
-    } finally {
-      if (tabId && tabBrowser.getTab(tabId)) await tabBrowser.close(tabId).catch(() => {})
-      if (!launch.reused) await tabBrowser.closeEnvironment(launch.environmentId).catch(() => {})
-      if (previousActiveId && tabBrowser.getTab(previousActiveId)) tabBrowser.select(previousActiveId)
-      else tabBrowser.selectDashboard()
-    }
-  }
-  async function executeChatGPTImageRequest (event, input) {
-    if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以调用创作功能。')
-    if (input?.kind !== 'image' || typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 10000) throw new MediaClientError('INVALID_INPUT', '请输入一万字以内的图片创作要求。')
-    const previousActiveId = tabBrowser.activeId
-    const launch = await executeLaunchEncrypted(event, { ...input, capabilities: [], allowedOrigins: ['https://chatgpt.com'] })
-    if (!launch?.ok || typeof launch.environmentId !== 'string' || typeof launch.tabId !== 'string') throw new MediaClientError('ENV_LAUNCH_FAILED', launch?.error || '无法打开 ChatGPT 账号，请检查登录状态后重试。')
-    const environment = environmentRepository.get(launch.environmentId)
-    if (!environment) throw new MediaClientError('ENVIRONMENT_NOT_FOUND', 'ChatGPT 浏览器环境不存在，请重新选择账号。')
-    const policy = capabilityRegistry.normalize({ capabilities: [], allowedOrigins: ['https://chatgpt.com'] })
-    let temporaryTabId
-    let result
-    try {
-      if (launch.reused) {
-        const opened = await tabBrowser.openPage(environment, randomUUID(), 'https://chatgpt.com/', policy, undefined, { waitForPageLoad: false })
-        temporaryTabId = opened.tabId
-      } else {
-        temporaryTabId = launch.tabId
-        await tabBrowser.navigate({ id: temporaryTabId, url: 'https://chatgpt.com/', action: 'load' })
-      }
-      const tab = tabBrowser.getTab(temporaryTabId)
-      if (!tab?.view?.webContents) throw new MediaClientError('TAB_UNAVAILABLE', 'ChatGPT 页面未能打开，请重试。')
-      let pageUrl
-      try { pageUrl = new URL(tab.view.webContents.getURL()) } catch { throw new MediaClientError('TAB_UNAVAILABLE', 'ChatGPT 页面尚未完成加载，请稍后重试。') }
-      if (pageUrl.protocol !== 'https:' || pageUrl.port || !['chatgpt.com', 'chat.openai.com'].includes(pageUrl.hostname)) throw new MediaClientError('INVALID_INPUT', '所选账号不是 ChatGPT 网站账号。')
-      tabBrowser.select(temporaryTabId)
-      const browser = new ChatGPTImageBrowser({ webContents: tab.view.webContents, humanoidClick, humanoidType })
-      const generated = await browser.generate({ prompt: input.prompt.trim(), timeoutMs: 600000, onEvent: progress => { if (input.stream === true && !event.sender.isDestroyed()) event.sender.send('ai-create:chatgpt-event', progress) } })
-      if (!generated.images.length) throw new MediaClientError('INCOMPLETE_RESPONSE', 'ChatGPT 没有返回可用图片。')
-      const cookies = await tab.view.webContents.session.cookies.get({ url: 'https://chatgpt.com' })
-      const cookie = cookies.filter(item => typeof item.name === 'string' && typeof item.value === 'string' && !/[;\r\n]/.test(item.value)).map(item => item.name + '=' + item.value).join('; ')
-      let images = generated.images
-      if (cookie && mediaPublishHost?.available) {
-        try {
-          const assets = await mediaPublishHost.readChatGPTImages({ cookie, conversationId: generated.conversationId })
-          if (assets?.ok && Array.isArray(assets.data?.images) && assets.data.images.length) {
-            images = assets.data.images.map(image => {
-              const url = `data:${image.mimeType};base64,${image.base64}`
-              return { id: `chatgpt-${image.id}`, url, originalUrl: url, previewUrl: url }
-            })
-          }
-        } catch {}
-      }
-      if (input.stream === true && !event.sender.isDestroyed()) for (const image of images) event.sender.send('ai-create:chatgpt-event', { type: 'image', image })
-      let deleted = false
-      if (cookie && mediaPublishHost?.available) {
-        try {
-          const cleanup = await mediaPublishHost.deleteChatGPTConversation({ cookie, conversationId: generated.conversationId })
-          deleted = cleanup?.ok === true && cleanup?.data?.deleted === true
-        } catch {}
-      }
-      if (!deleted) deleted = await browser.deleteConversation(generated.conversationId)
-      if (!deleted && !event.sender.isDestroyed()) event.sender.send('ai-create:chatgpt-event', { type: 'progress', message: '图片已取回，但 ChatGPT 未确认删除临时会话。' })
-      result = {
-        platform: 'chatgpt', text: '', images, music: [], conversationDeleted: deleted,
-        ...deleted ? {} : { conversation: { id: generated.conversationId } }
-      }
-    } finally {
-      if (temporaryTabId && tabBrowser.getTab(temporaryTabId)) await tabBrowser.close(temporaryTabId).catch(() => {})
-      if (!launch.reused) await tabBrowser.closeEnvironment(launch.environmentId).catch(() => {})
-      if (previousActiveId && tabBrowser.getTab(previousActiveId)) tabBrowser.select(previousActiveId)
-      else tabBrowser.selectDashboard()
-    }
-    return { ok: true, data: result }
-  }
