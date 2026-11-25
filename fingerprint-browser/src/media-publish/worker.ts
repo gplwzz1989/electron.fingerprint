@@ -6,9 +6,10 @@ const path: typeof import('node:path') = require('node:path')
 
 const operations = ['getCapabilities', 'submitPublish', 'queryPublishOptions', 'getPlatformIdentity', 'getPublishState', 'cancelPublish', 'resumePublish', 'checkPublishStatus'] as const
 type CoreOperation = typeof operations[number]
-interface WorkerRequest { id: string; operation: CoreOperation | 'initialize' | 'dispose' | 'generateAi' | 'parseWord' | 'deleteDoubaoConversation'; payload: unknown }
+interface WorkerRequest { id: string; operation: CoreOperation | 'initialize' | 'dispose' | 'generateAi' | 'parseWord' | 'deleteDoubaoConversation' | 'readChatGPTImages' | 'deleteChatGPTConversation'; payload: unknown }
 type AiFunction = (input: { cookie: string; prompt: string; timeoutMs: number; stream?: true; artifactId?: string }) => Promise<unknown> | AsyncIterable<unknown>
 type ConversationDeleteFunction = (input: { cookie: string; conversationId: string; timeoutMs: number }) => Promise<unknown>
+type ChatGPTImagesFunction = (input: { cookie: string; conversationId: string; timeoutMs: number }) => Promise<unknown>
 interface Initialization { directory: string; entry: { file: string; sha256: string; bytes: number }; version: string; apiVersion: string; stateDirectory: string; encryptionKey: Uint8Array }
 
 class MediaPublishWorker {
@@ -17,6 +18,8 @@ class MediaPublishWorker {
   private generators?: Partial<Record<'text' | 'image' | 'music' | 'article', AiFunction>>
   private wordParser?: (input: { bytes: Uint8Array }) => unknown
   private conversationDeleter?: ConversationDeleteFunction
+  private chatGPTImagesReader?: ChatGPTImagesFunction
+  private chatGPTConversationDeleter?: ConversationDeleteFunction
 
   async receive(value: unknown): Promise<void> {
     const request = value as WorkerRequest | null
@@ -44,6 +47,21 @@ class MediaPublishWorker {
           catch (error) {
             const known = error as { name?: string; message?: string }
             result = { ok: false, error: { message: known?.name === 'DoubaoError' && typeof known.message === 'string' ? known.message : '删除豆包会话失败，请检查账号登录状态后重试。' } }
+          }
+        }
+      }
+      else if (request.operation === 'readChatGPTImages' || request.operation === 'deleteChatGPTConversation') {
+        const input = request.payload as { cookie?: string; conversationId?: string; timeoutMs?: number }
+        const action = request.operation === 'readChatGPTImages' ? this.chatGPTImagesReader : this.chatGPTConversationDeleter
+        const actionName = request.operation === 'readChatGPTImages' ? '读取 ChatGPT 图片' : '删除 ChatGPT 会话'
+        if (!action) result = { ok: false, error: { message: '当前能力包尚未支持 ChatGPT 图片处理，请更新能力包。' } }
+        else if (typeof input?.cookie !== 'string' || !input.cookie || typeof input?.conversationId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(input.conversationId)) {
+          result = { ok: false, error: { message: 'ChatGPT 会话处理参数无效。' } }
+        } else {
+          try { result = { ok: true, data: await action({ cookie: input.cookie, conversationId: input.conversationId, timeoutMs: input.timeoutMs ?? 60000 }) } }
+          catch (error) {
+            const known = error as { name?: string; message?: string }
+            result = { ok: false, error: { message: known?.name === 'ChatGPTError' && typeof known.message === 'string' ? known.message : `${actionName}失败，请检查账号登录状态后重试。` } }
           }
         }
       }
@@ -94,9 +112,11 @@ class MediaPublishWorker {
     if (bytes.length !== input.entry.bytes || crypto.createHash('sha256').update(bytes).digest('hex') !== input.entry.sha256) throw new Error('摘要不一致')
     const loaded: unknown = require(file)
     if (!loaded || typeof loaded !== 'object') throw new Error('模块无效')
-    const ai = loaded as { generateDoubaoText?: AiFunction; generateDoubaoImages?: AiFunction; generateDoubaoMusic?: AiFunction; readDoubaoArticle?: AiFunction; deleteDoubaoConversation?: ConversationDeleteFunction }
+    const ai = loaded as { generateDoubaoText?: AiFunction; generateDoubaoImages?: AiFunction; generateDoubaoMusic?: AiFunction; readDoubaoArticle?: AiFunction; deleteDoubaoConversation?: ConversationDeleteFunction; readChatGPTImages?: ChatGPTImagesFunction; deleteChatGPTConversation?: ConversationDeleteFunction }
     this.wordParser = (loaded as { parseWordDocument?: (input: { bytes: Uint8Array }) => unknown }).parseWordDocument
     this.conversationDeleter = ai.deleteDoubaoConversation
+    this.chatGPTImagesReader = ai.readChatGPTImages
+    this.chatGPTConversationDeleter = ai.deleteChatGPTConversation
     this.generators = { text: ai.generateDoubaoText, image: ai.generateDoubaoImages, music: ai.generateDoubaoMusic, article: ai.readDoubaoArticle }
     const entry = loaded as { apiVersion?: string; packageVersion?: string; createMediaPlatform?: (config: MediaPlatformConfig) => MediaPlatformService }
     if (entry.apiVersion !== input.apiVersion || entry.packageVersion !== input.version || typeof entry.createMediaPlatform !== 'function') throw new Error('模块版本不一致')

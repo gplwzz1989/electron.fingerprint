@@ -12,6 +12,8 @@ interface Runtime {
   dispose(input: { mode: 'drain' | 'cancel' }): Promise<void>
   generateAi(input: { kind: string; cookie: string; prompt: string; stream?: boolean; artifactId?: string }, onAiEvent?: (event: unknown) => void): Promise<unknown>
   deleteDoubaoConversation(input: { cookie: string; conversationId: string }): Promise<unknown>
+  readChatGPTImages(input: { cookie: string; conversationId: string }): Promise<unknown>
+  deleteChatGPTConversation(input: { cookie: string; conversationId: string }): Promise<unknown>
 }
 type CoreOperation = 'getCapabilities' | 'submitPublish' | 'queryPublishOptions' | 'getPlatformIdentity' | 'getPublishState' | 'cancelPublish' | 'resumePublish' | 'checkPublishStatus'
 interface Packages { initialize(): Promise<void>; check(): Promise<void>; state: { status: string; message: string } }
@@ -62,6 +64,14 @@ class MediaPublishHost {
 
   deleteDoubaoConversation(input: { cookie: string; conversationId: string }): Promise<unknown> {
     return this.core().deleteDoubaoConversation(input)
+  }
+
+  readChatGPTImages(input: { cookie: string; conversationId: string }): Promise<unknown> {
+    return this.core().readChatGPTImages(input)
+  }
+
+  deleteChatGPTConversation(input: { cookie: string; conversationId: string }): Promise<unknown> {
+    return this.core().deleteChatGPTConversation(input)
   }
 
   async initialize(): Promise<void> {

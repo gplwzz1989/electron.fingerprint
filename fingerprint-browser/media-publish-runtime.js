@@ -102,6 +102,22 @@ class MediaNodeRuntime {
     finally { this.activateWhenIdle() }
   }
 
+  async readChatGPTImages(payload                                            )                   {
+    if (this.switching) await this.switching
+    if (!this.available && this.candidate) await this.activate()
+    if (!this.available || this.stopping) throw new Error('ChatGPT 图片读取能力尚未就绪。')
+    try { return await this.rpc({ operation: 'readChatGPTImages', payload, timeoutMs: 180000 }) }
+    finally { this.activateWhenIdle() }
+  }
+
+  async deleteChatGPTConversation(payload                                            )                   {
+    if (this.switching) await this.switching
+    if (!this.available && this.candidate) await this.activate()
+    if (!this.available || this.stopping) throw new Error('ChatGPT 会话删除能力尚未就绪。')
+    try { return await this.rpc({ operation: 'deleteChatGPTConversation', payload }) }
+    finally { this.activateWhenIdle() }
+  }
+
           activate()                {
     if (this.switching) return this.switching
     const candidate = this.candidate
