@@ -91,3 +91,56 @@ test('本地同版本功能包缓存摘要与安装包内置版本不一致时�
     const recycle = path.join(os.tmpdir(), '媒体测试回收站'); await fs.mkdir(recycle, { recursive: true }); await fs.rename(root, path.join(recycle, path.basename(root)))
   }
 })
+
+test('ChatGPT 图片生成与会话清理通过独立 Node Worker 执行，不再依赖客户端 WebView', async () => {
+  const fs = require('node:fs/promises'), path = require('node:path'), os = require('node:os'), crypto = require('node:crypto')
+  const mainSource = await fs.readFile(path.join(__dirname, '../main.js'), 'utf8')
+  assert.equal(mainSource.includes('ChatGPTImageBrowser'), false)
+  assert.equal(mainSource.includes('media-publish-chatgpt-browser'), false)
+  await assert.rejects(fs.access(path.join(__dirname, '../media-publish-chatgpt-browser.js')))
+
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'media-chatgpt-node-'))
+  const bundleCode = [
+    'module.exports = {',
+    '  apiVersion: "media-platform-api/1",',
+    '  packageVersion: "0.4.15",',
+    '  createMediaPlatform () {',
+    '    return { getCapabilities () {}, submitPublish () {}, queryPublishOptions () {}, getPlatformIdentity () {}, getPublishState () {}, cancelPublish () {}, resumePublish () {}, checkPublishStatus () {}, async dispose () { return { ok: true } } }',
+    '  },',
+    '  async *generateChatGPTImages (input) {',
+    '    yield { type: "progress", message: "正在提交到 ChatGPT…" }',
+    '    const img = { id: "file_123", mimeType: "image/png", width: 1024, height: 1024, base64: "iVBORw0KGgo=" }',
+    '    yield { type: "image", image: img }',
+    '    yield { type: "complete", result: { platform: "chatgpt", kind: "image", conversation: { id: "11111111-2222-3333-4444-555555555555" }, images: [img] } }',
+    '  },',
+    '  async deleteChatGPTConversation (input) {',
+    '    return { platform: "chatgpt", conversationId: input.conversationId, deleted: true }',
+    '  }',
+    '};'
+  ].join('\n')
+  const buf = Buffer.from(bundleCode, 'utf8')
+  const sha256 = crypto.createHash('sha256').update(buf).digest('hex')
+  const manifest = { format: 'media-platform-node-release/1', version: '0.4.15', apiVersion: 'media-platform-api/1', runtime: { kind: 'node', minVersion: '22.0.0' }, entry: { file: 'index.cjs', sha256, bytes: buf.length } }
+  await fs.writeFile(path.join(directory, 'index.cjs'), buf)
+  await fs.writeFile(path.join(directory, 'node-manifest.json'), JSON.stringify(manifest))
+
+  const runtime = new MediaNodeRuntime({ stateDirectory: path.join(directory, 'state'), encryptionKey: new Uint8Array(32).fill(7), onEvent: async () => {} })
+  const events = []
+  try {
+    await runtime.useRelease({ directory, manifest })
+    const generated = await runtime.generateAi({ platform: 'chatgpt', kind: 'image', cookie: 'oai-did=test; __Secure-next-auth.session-token=tok', prompt: '画一只小狗', userAgent: 'Mozilla/5.0', stream: true }, ev => events.push(ev))
+    assert.equal(generated.ok, true)
+    assert.equal(generated.data.platform, 'chatgpt')
+    assert.equal(generated.data.conversation.id, '11111111-2222-3333-4444-555555555555')
+    assert.equal(generated.data.images[0].id, 'chatgpt-file_123')
+    assert.equal(generated.data.images[0].url, 'data:image/png;base64,iVBORw0KGgo=')
+    assert.equal(events.some(ev => ev.type === 'progress'), true)
+    assert.equal(events.some(ev => ev.type === 'image' && ev.image?.url === 'data:image/png;base64,iVBORw0KGgo='), true)
+
+    const deleted = await runtime.deleteChatGPTConversation({ cookie: 'oai-did=test', conversationId: '11111111-2222-3333-4444-555555555555', userAgent: 'Mozilla/5.0' })
+    assert.deepEqual(deleted, { ok: true, data: { platform: 'chatgpt', conversationId: '11111111-2222-3333-4444-555555555555', deleted: true } })
+  } finally {
+    await runtime.dispose({ mode: 'cancel' })
+    const recycle = path.join(os.tmpdir(), '媒体测试回收站'); await fs.mkdir(recycle, { recursive: true }); await fs.rename(directory, path.join(recycle, path.basename(directory)))
+  }
+})

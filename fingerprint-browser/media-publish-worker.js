@@ -13,14 +13,40 @@ const operations = ['getCapabilities', 'submitPublish', 'queryPublishOptions', '
 
 
 
+
 class MediaPublishWorker {
           service
           initializing = false
           generators
+          chatGPTImageGenerator
           wordParser
           conversationDeleter
-          chatGPTImagesReader
           chatGPTConversationDeleter
+
+          formatChatGPTImage(image                     )                                                                                                                        {
+    const url = `data:${image.mimeType};base64,${image.base64}`
+    return {
+      id: image.id.startsWith('chatgpt-') ? image.id : `chatgpt-${image.id}`,
+      mimeType: image.mimeType,
+      width: image.width,
+      height: image.height,
+      url,
+      originalUrl: url,
+      previewUrl: url
+    }
+  }
+
+          formatChatGPTResult(raw         )                                                                                                                                                                                                                        {
+    const record = (raw && typeof raw === 'object' ? raw : {})
+    const images = Array.isArray(record.images) ? record.images.map(image => this.formatChatGPTImage(image)) : []
+    return {
+      platform: 'chatgpt',
+      text: '',
+      images,
+      music: [],
+      ...(record.conversation?.id ? { conversation: record.conversation } : {})
+    }
+  }
 
   async receive(value         )                {
     const request = value
@@ -51,37 +77,76 @@ class MediaPublishWorker {
           }
         }
       }
-      else if (request.operation === 'readChatGPTImages' || request.operation === 'deleteChatGPTConversation') {
+      else if (request.operation === 'deleteChatGPTConversation') {
         const input = request.payload
-        const action = request.operation === 'readChatGPTImages' ? this.chatGPTImagesReader : this.chatGPTConversationDeleter
-        const actionName = request.operation === 'readChatGPTImages' ? '读取 ChatGPT 图片' : '删除 ChatGPT 会话'
-        if (!action) result = { ok: false, error: { message: '当前能力包尚未支持 ChatGPT 图片处理，请更新能力包。' } }
+        if (!this.chatGPTConversationDeleter) result = { ok: false, error: { message: '当前能力包尚未支持 ChatGPT 会话管理，请更新能力包。' } }
         else if (typeof input?.cookie !== 'string' || !input.cookie || typeof input?.conversationId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(input.conversationId)) {
           result = { ok: false, error: { message: 'ChatGPT 会话处理参数无效。' } }
         } else {
-          try { result = { ok: true, data: await action({ cookie: input.cookie, conversationId: input.conversationId, timeoutMs: input.timeoutMs ?? 60000 }) } }
-          catch (error) {
+          try {
+            result = {
+              ok: true,
+              data: await this.chatGPTConversationDeleter({
+                cookie: input.cookie,
+                conversationId: input.conversationId,
+                timeoutMs: input.timeoutMs ?? 60000,
+                ...(typeof input.userAgent === 'string' && input.userAgent.trim() ? { userAgent: input.userAgent.trim() } : {})
+              })
+            }
+          } catch (error) {
             const known = error
-            result = { ok: false, error: { message: known?.name === 'ChatGPTError' && typeof known.message === 'string' ? known.message : `${actionName}失败，请检查账号登录状态后重试。` } }
+            result = { ok: false, error: { message: known?.name === 'ChatGPTError' && typeof known.message === 'string' ? known.message : '删除 ChatGPT 会话失败，请检查账号登录状态后重试。' } }
           }
         }
       }
       else if (request.operation === 'generateAi') {
         const input = request.payload
-        const generate = this.generators && Object.hasOwn(this.generators, input.kind) ? this.generators[input.kind] : undefined
-        if (!generate) result = { ok: false, error: { message: '当前能力包尚未支持豆包创作，请更新能力包。' } }
-        else {
+        const isChatGPT = input?.platform === 'chatgpt'
+        const generate = isChatGPT
+          ? (input.kind === 'image' ? this.chatGPTImageGenerator : undefined)
+          : (this.generators && Object.hasOwn(this.generators, input.kind) ? this.generators[input.kind] : undefined)
+        if (!generate) {
+          result = { ok: false, error: { message: isChatGPT ? '当前能力包尚未支持 ChatGPT 图片创作，请更新能力包。' : '当前能力包尚未支持豆包创作，请更新能力包。' } }
+        } else {
           try {
-            const output = generate({ cookie: input.cookie, prompt: input.prompt, timeoutMs: 600000, ...(input.artifactId ? { artifactId: input.artifactId } : {}), ...(input.stream ? { stream: true } : {}) })
+            const output = generate({
+              cookie: input.cookie,
+              prompt: input.prompt,
+              timeoutMs: 600000,
+              ...(!isChatGPT && input.artifactId ? { artifactId: input.artifactId } : {}),
+              ...(isChatGPT && typeof input.userAgent === 'string' && input.userAgent.trim() ? { userAgent: input.userAgent.trim() } : {}),
+              ...(input.stream ? { stream: true } : {})
+            })
             if (input.stream && output && typeof (output                          )[Symbol.asyncIterator] === 'function') {
               let complete
-              for await (const event of output                          ) { process.send?.({ type: 'ai-event', id: request.id, event }); if ((event                     )?.type === 'complete') complete = (event                        ).result }
+              for await (const rawEvent of output                          ) {
+                const eventRecord = (rawEvent && typeof rawEvent === 'object' ? rawEvent : {})
+                if (isChatGPT) {
+                  if (eventRecord.type === 'image' && eventRecord.image) {
+                    process.send?.({ type: 'ai-event', id: request.id, event: { type: 'image', image: this.formatChatGPTImage(eventRecord.image) } })
+                    continue
+                  }
+                  if (eventRecord.type === 'complete') {
+                    complete = this.formatChatGPTResult(eventRecord.result)
+                    process.send?.({ type: 'ai-event', id: request.id, event: { type: 'complete', result: complete } })
+                    continue
+                  }
+                } else if (eventRecord.type === 'complete') {
+                  complete = eventRecord.result
+                }
+                process.send?.({ type: 'ai-event', id: request.id, event: rawEvent })
+              }
               if (!complete) throw new Error('流式创作未返回完整结果。')
               result = { ok: true, data: complete }
-            } else result = { ok: true, data: await output }
+            } else {
+              const rawResult = await output
+              result = { ok: true, data: isChatGPT ? this.formatChatGPTResult(rawResult) : rawResult }
+            }
           } catch (error) {
             const known = error
-            result = { ok: false, error: { message: known?.name === 'DoubaoError' && typeof known.message === 'string' ? known.message : '豆包生成失败，请检查账号登录状态、额度或创作要求。' } }
+            const expectedError = isChatGPT ? 'ChatGPTError' : 'DoubaoError'
+            const fallback = isChatGPT ? 'ChatGPT 图片生成失败，请检查账号登录状态、额度或创作要求。' : '豆包生成失败，请检查账号登录状态、额度或创作要求。'
+            result = { ok: false, error: { message: known?.name === expectedError && typeof known.message === 'string' ? known.message : fallback } }
           }
         }
       }
@@ -116,7 +181,7 @@ class MediaPublishWorker {
     const ai = loaded
     this.wordParser = (loaded                                                                     ).parseWordDocument
     this.conversationDeleter = ai.deleteDoubaoConversation
-    this.chatGPTImagesReader = ai.readChatGPTImages
+    this.chatGPTImageGenerator = ai.generateChatGPTImages
     this.chatGPTConversationDeleter = ai.deleteChatGPTConversation
     this.generators = { text: ai.generateDoubaoText, image: ai.generateDoubaoImages, music: ai.generateDoubaoMusic, article: ai.readDoubaoArticle }
     const entry = loaded

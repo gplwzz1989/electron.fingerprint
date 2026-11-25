@@ -20,7 +20,6 @@ const { PlatformPackageManager } = require('./platform-package-manager')
 let platformPackages
 let platformRuntime
 const { MediaPublishHost, MediaClientError } = require('./media-publish-host')
-const { ChatGPTImageBrowser } = require('./media-publish-chatgpt-browser')
 let mediaPublishHost
 const { TabBrowser } = require('./browser-tabs')
 const { ExtensionManager } = require('./extension-manager')
@@ -1004,147 +1003,101 @@ function registerIpc () {
   handle('ai-create:read-article', (event, input) => executeAiRequest(event, input, true))
   handle('ai-create:delete-conversation', (event, input) => executeDeleteConversation(event, input))
   handle('ai-create:delete-chatgpt-conversation', (event, input) => executeDeleteChatGPTConversation(event, input))
-  async function executeDeleteConversation (event, input) {
+  const AI_ACCOUNT_RULES = {
+    doubao: {
+      allowedHosts: ['doubao.com', 'www.doubao.com'],
+      exactHosts: ['www.doubao.com'],
+      parentDomains: ['doubao.com', 'www.doubao.com'],
+      pathTargets: ['/chat/completion'],
+      accountError: '请选择已保存登录状态的豆包账号。',
+      emptyError: '豆包登录状态为空，请重新授权。'
+    },
+    chatgpt: {
+      allowedHosts: ['chatgpt.com', 'www.chatgpt.com', 'chat.openai.com'],
+      exactHosts: ['chatgpt.com', 'www.chatgpt.com', 'chat.openai.com'],
+      parentDomains: ['chatgpt.com', 'chat.openai.com'],
+      pathTargets: ['/backend-api/f/conversation', '/api/auth/session'],
+      accountError: '请选择已保存登录状态的 ChatGPT 账号。',
+      emptyError: 'ChatGPT 登录状态为空，请重新登录并保存账号状态。'
+    }
+  }
+  function assertAiHomeSender (event) {
     if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以调用创作功能。')
     if (!mediaPublishHost?.available) throw new MediaClientError('CAPABILITY_UNAVAILABLE', '创作能力尚未就绪。')
-    if (typeof input?.conversationId !== 'string' || !/^[a-zA-Z0-9]{6,40}$/.test(input.conversationId)) throw new MediaClientError('INVALID_INPUT', '待删除的会话编号无效。')
-    const { profile } = encryptedLaunchRequests.consume(event.sender, input)
+  }
+  function extractAiAccountContext (profile, rule) {
     let url
-    try { url = new URL(profile.url) } catch {}
-    if (url?.protocol !== 'https:' || url.port || !['doubao.com', 'www.doubao.com'].includes(url.hostname) || !Array.isArray(profile.session?.cookies)) throw new MediaClientError('INVALID_INPUT', '请选择已保存登录状态的豆包账号。')
+    try { url = new URL(profile?.url) } catch {}
+    if (url?.protocol !== 'https:' || url.port || !rule.allowedHosts.includes(url.hostname) || !Array.isArray(profile.session?.cookies)) {
+      throw new MediaClientError('INVALID_INPUT', rule.accountError)
+    }
     const now = Date.now() / 1000
+    const seen = new Set()
     const cookie = profile.session.cookies.filter(item => {
       const domain = String(item.domain || '').toLowerCase()
-      const target = 'www.doubao.com'
-      const path = item.path || '/'
-      return (domain.replace(/^\./, '') === target || (domain === '.doubao.com' && item.hostOnly !== true) || (domain === 'doubao.com' && item.hostOnly === false)) &&
+      const normalized = domain.replace(/^\./, '')
+      const isExact = rule.exactHosts.includes(domain) && item.hostOnly !== false
+      const isScopedDomain = rule.parentDomains.some(parent =>
+        normalized === parent && (domain.startsWith('.') ? item.hostOnly !== true : item.hostOnly === false)
+      )
+      const itemPath = item.path || '/'
+      const pathMatches = itemPath === '/' || rule.pathTargets.some(target =>
+        target === itemPath || target.startsWith(itemPath.endsWith('/') ? itemPath : itemPath + '/')
+      )
+      return (isExact || isScopedDomain) &&
         (!item.expirationDate || item.expirationDate > now) &&
-        (path === '/' || '/chat/completion' === path || '/chat/completion'.startsWith(path.endsWith('/') ? path : path + '/')) &&
+        pathMatches &&
         typeof item.name === 'string' && /^[\w!#$%&'*+.^|~-]+$/.test(item.name) &&
         typeof item.value === 'string' && !/[;\r\n]/.test(item.value)
-    }).sort((a, b) => (b.path?.length || 0) - (a.path?.length || 0)).map(item => item.name + '=' + item.value).join('; ')
-    if (!cookie) throw new MediaClientError('AUTH_EXPIRED', '豆包登录状态为空，请重新授权。')
+    }).sort((a, b) => (b.path?.length || 0) - (a.path?.length || 0)).filter(item => {
+      const key = `${item.name}\0${item.path || '/'}`
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    }).map(item => item.name + '=' + item.value).join('; ')
+    if (!cookie) throw new MediaClientError('AUTH_EXPIRED', rule.emptyError)
+    const userAgent = typeof profile.fingerprint?.browser?.userAgent === 'string' && profile.fingerprint.browser.userAgent.trim()
+      ? profile.fingerprint.browser.userAgent.trim()
+      : undefined
+    return { cookie, userAgent }
+  }
+  async function executeDeleteConversation (event, input) {
+    assertAiHomeSender(event)
+    if (typeof input?.conversationId !== 'string' || !/^[a-zA-Z0-9]{6,40}$/.test(input.conversationId)) throw new MediaClientError('INVALID_INPUT', '待删除的会话编号无效。')
+    const { profile } = encryptedLaunchRequests.consume(event.sender, input)
+    const { cookie } = extractAiAccountContext(profile, AI_ACCOUNT_RULES.doubao)
     return await mediaPublishHost.deleteDoubaoConversation({ cookie, conversationId: input.conversationId })
   }
   async function executeDeleteChatGPTConversation (event, input) {
-    if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以调用创作功能。')
+    assertAiHomeSender(event)
     if (typeof input?.conversationId !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(input.conversationId)) throw new MediaClientError('INVALID_INPUT', '待删除的 ChatGPT 会话编号无效。')
-    const previousActiveId = tabBrowser.activeId
-    const launch = await executeLaunchEncrypted(event, { ...input, capabilities: [], allowedOrigins: ['https://chatgpt.com'] })
-    if (!launch?.ok || typeof launch.environmentId !== 'string' || typeof launch.tabId !== 'string') throw new MediaClientError('ENV_LAUNCH_FAILED', launch?.error || '无法打开 ChatGPT 账号以清理临时会话。')
-    const environment = environmentRepository.get(launch.environmentId)
-    if (!environment) throw new MediaClientError('ENVIRONMENT_NOT_FOUND', 'ChatGPT 浏览器环境不存在，请重新选择账号。')
-    let tabId
-    try {
-      if (launch.reused) {
-        const policy = capabilityRegistry.normalize({ capabilities: [], allowedOrigins: ['https://chatgpt.com'] })
-        tabId = (await tabBrowser.openPage(environment, randomUUID(), 'https://chatgpt.com/', policy, undefined, { waitForPageLoad: false })).tabId
-      } else {
-        tabId = launch.tabId
-        await tabBrowser.navigate({ id: tabId, url: 'https://chatgpt.com/', action: 'load' })
-      }
-      const tab = tabBrowser.getTab(tabId)
-      if (!tab?.view?.webContents) throw new MediaClientError('TAB_UNAVAILABLE', 'ChatGPT 页面未能打开，请重试。')
-      let pageUrl
-      try { pageUrl = new URL(tab.view.webContents.getURL()) } catch { throw new MediaClientError('TAB_UNAVAILABLE', 'ChatGPT 页面尚未完成加载，请稍后重试。') }
-      if (pageUrl.protocol !== 'https:' || pageUrl.port || !['chatgpt.com', 'chat.openai.com'].includes(pageUrl.hostname)) throw new MediaClientError('INVALID_INPUT', '所选账号不是 ChatGPT 网站账号。')
-      tabBrowser.select(tabId)
-      const browser = new ChatGPTImageBrowser({ webContents: tab.view.webContents, humanoidClick, humanoidType })
-      if (!await browser.deleteConversation(input.conversationId)) throw new MediaClientError('DELETE_FAILED', 'ChatGPT 未确认删除本次临时会话。')
-      return { ok: true, data: { deleted: true } }
-    } finally {
-      if (tabId && tabBrowser.getTab(tabId)) await tabBrowser.close(tabId).catch(() => {})
-      if (!launch.reused) await tabBrowser.closeEnvironment(launch.environmentId).catch(() => {})
-      if (previousActiveId && tabBrowser.getTab(previousActiveId)) tabBrowser.select(previousActiveId)
-      else tabBrowser.selectDashboard()
-    }
+    const { profile } = encryptedLaunchRequests.consume(event.sender, input)
+    const { cookie, userAgent } = extractAiAccountContext(profile, AI_ACCOUNT_RULES.chatgpt)
+    return await mediaPublishHost.deleteChatGPTConversation({ cookie, ...(userAgent ? { userAgent } : {}), conversationId: input.conversationId })
   }
   async function executeChatGPTImageRequest (event, input) {
-    if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以调用创作功能。')
+    assertAiHomeSender(event)
     if (input?.kind !== 'image' || typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 10000) throw new MediaClientError('INVALID_INPUT', '请输入一万字以内的图片创作要求。')
-    const previousActiveId = tabBrowser.activeId
-    const launch = await executeLaunchEncrypted(event, { ...input, capabilities: [], allowedOrigins: ['https://chatgpt.com'] })
-    if (!launch?.ok || typeof launch.environmentId !== 'string' || typeof launch.tabId !== 'string') throw new MediaClientError('ENV_LAUNCH_FAILED', launch?.error || '无法打开 ChatGPT 账号，请检查登录状态后重试。')
-    const environment = environmentRepository.get(launch.environmentId)
-    if (!environment) throw new MediaClientError('ENVIRONMENT_NOT_FOUND', 'ChatGPT 浏览器环境不存在，请重新选择账号。')
-    const policy = capabilityRegistry.normalize({ capabilities: [], allowedOrigins: ['https://chatgpt.com'] })
-    let temporaryTabId
-    let result
-    try {
-      if (launch.reused) {
-        const opened = await tabBrowser.openPage(environment, randomUUID(), 'https://chatgpt.com/', policy, undefined, { waitForPageLoad: false })
-        temporaryTabId = opened.tabId
-      } else {
-        temporaryTabId = launch.tabId
-        await tabBrowser.navigate({ id: temporaryTabId, url: 'https://chatgpt.com/', action: 'load' })
-      }
-      const tab = tabBrowser.getTab(temporaryTabId)
-      if (!tab?.view?.webContents) throw new MediaClientError('TAB_UNAVAILABLE', 'ChatGPT 页面未能打开，请重试。')
-      let pageUrl
-      try { pageUrl = new URL(tab.view.webContents.getURL()) } catch { throw new MediaClientError('TAB_UNAVAILABLE', 'ChatGPT 页面尚未完成加载，请稍后重试。') }
-      if (pageUrl.protocol !== 'https:' || pageUrl.port || !['chatgpt.com', 'chat.openai.com'].includes(pageUrl.hostname)) throw new MediaClientError('INVALID_INPUT', '所选账号不是 ChatGPT 网站账号。')
-      tabBrowser.select(temporaryTabId)
-      const browser = new ChatGPTImageBrowser({ webContents: tab.view.webContents, humanoidClick, humanoidType })
-      const generated = await browser.generate({ prompt: input.prompt.trim(), timeoutMs: 600000, onEvent: progress => { if (input.stream === true && !event.sender.isDestroyed()) event.sender.send('ai-create:chatgpt-event', progress) } })
-      if (!generated.images.length) throw new MediaClientError('INCOMPLETE_RESPONSE', 'ChatGPT 没有返回可用图片。')
-      const cookies = await tab.view.webContents.session.cookies.get({ url: 'https://chatgpt.com' })
-      const cookie = cookies.filter(item => typeof item.name === 'string' && typeof item.value === 'string' && !/[;\r\n]/.test(item.value)).map(item => item.name + '=' + item.value).join('; ')
-      let images = generated.images
-      if (cookie && mediaPublishHost?.available) {
-        try {
-          const assets = await mediaPublishHost.readChatGPTImages({ cookie, conversationId: generated.conversationId })
-          if (assets?.ok && Array.isArray(assets.data?.images) && assets.data.images.length) {
-            images = assets.data.images.map(image => {
-              const url = `data:${image.mimeType};base64,${image.base64}`
-              return { id: `chatgpt-${image.id}`, url, originalUrl: url, previewUrl: url }
-            })
-          }
-        } catch {}
-      }
-      if (input.stream === true && !event.sender.isDestroyed()) for (const image of images) event.sender.send('ai-create:chatgpt-event', { type: 'image', image })
-      let deleted = false
-      if (cookie && mediaPublishHost?.available) {
-        try {
-          const cleanup = await mediaPublishHost.deleteChatGPTConversation({ cookie, conversationId: generated.conversationId })
-          deleted = cleanup?.ok === true && cleanup?.data?.deleted === true
-        } catch {}
-      }
-      if (!deleted) deleted = await browser.deleteConversation(generated.conversationId)
-      if (!deleted && !event.sender.isDestroyed()) event.sender.send('ai-create:chatgpt-event', { type: 'progress', message: '图片已取回，但 ChatGPT 未确认删除临时会话。' })
-      result = {
-        platform: 'chatgpt', text: '', images, music: [], conversationDeleted: deleted,
-        ...deleted ? {} : { conversation: { id: generated.conversationId } }
-      }
-    } finally {
-      if (temporaryTabId && tabBrowser.getTab(temporaryTabId)) await tabBrowser.close(temporaryTabId).catch(() => {})
-      if (!launch.reused) await tabBrowser.closeEnvironment(launch.environmentId).catch(() => {})
-      if (previousActiveId && tabBrowser.getTab(previousActiveId)) tabBrowser.select(previousActiveId)
-      else tabBrowser.selectDashboard()
-    }
-    return { ok: true, data: result }
+    const { profile } = encryptedLaunchRequests.consume(event.sender, input)
+    const { cookie, userAgent } = extractAiAccountContext(profile, AI_ACCOUNT_RULES.chatgpt)
+    return await mediaPublishHost.generateAi({
+      platform: 'chatgpt',
+      kind: 'image',
+      prompt: input.prompt.trim(),
+      cookie,
+      ...(userAgent ? { userAgent } : {}),
+      stream: input.stream === true
+    }, progress => {
+      if (!event.sender.isDestroyed()) event.sender.send('ai-create:chatgpt-event', progress)
+    })
   }
   async function executeAiRequest (event, input, readArticle = false) {
-    if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以调用创作功能。')
-    if (!mediaPublishHost?.available) throw new MediaClientError('CAPABILITY_UNAVAILABLE', '创作能力尚未就绪。')
+    assertAiHomeSender(event)
     if (readArticle) {
       if (typeof input?.artifactId !== 'string' || !/^[a-zA-Z0-9]{10,100}$/.test(input.artifactId)) throw new MediaClientError('INVALID_INPUT', '文章附件编号无效。')
     } else if (!['text', 'image', 'music'].includes(input?.kind) || typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 10000) throw new MediaClientError('INVALID_INPUT', '请输入一万字以内的创作要求。')
     const { profile } = encryptedLaunchRequests.consume(event.sender, input)
-    let url
-    try { url = new URL(profile.url) } catch {}
-    if (url?.protocol !== 'https:' || url.port || !['doubao.com', 'www.doubao.com'].includes(url.hostname) || !Array.isArray(profile.session?.cookies)) throw new MediaClientError('INVALID_INPUT', '请选择已保存登录状态的豆包账号。')
-    const now = Date.now() / 1000
-    const cookie = profile.session.cookies.filter(item => {
-      const domain = String(item.domain || '').toLowerCase()
-      const target = 'www.doubao.com'
-      const path = item.path || '/'
-      return (domain.replace(/^\./, '') === target || (domain === '.doubao.com' && item.hostOnly !== true) || (domain === 'doubao.com' && item.hostOnly === false)) &&
-        (!item.expirationDate || item.expirationDate > now) &&
-        (path === '/' || '/chat/completion' === path || '/chat/completion'.startsWith(path.endsWith('/') ? path : path + '/')) &&
-        typeof item.name === 'string' && /^[\w!#$%&'*+.^|~-]+$/.test(item.name) &&
-        typeof item.value === 'string' && !/[;\r\n]/.test(item.value)
-    }).sort((a, b) => (b.path?.length || 0) - (a.path?.length || 0)).map(item => item.name + '=' + item.value).join('; ')
-    if (!cookie) throw new MediaClientError('AUTH_EXPIRED', '豆包登录状态为空，请重新授权。')
+    const { cookie } = extractAiAccountContext(profile, AI_ACCOUNT_RULES.doubao)
     return await mediaPublishHost.generateAi({ kind: readArticle ? 'article' : input.kind, prompt: readArticle ? '' : input.prompt, ...(readArticle ? { artifactId: input.artifactId } : {}), cookie, stream: input.stream === true }, progress => { if (!event.sender.isDestroyed()) event.sender.send('ai-create:event', progress) })
   }
   handle('ai-create:image', async (event, input) => {

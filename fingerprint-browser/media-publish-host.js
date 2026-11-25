@@ -23,7 +23,6 @@ const crypto                               = require('node:crypto')
 
 
 
-
 const { MediaNodeRuntime }                                                                                                                                                    = require('./media-publish-runtime')
 const { MediaNodePackages }                                                                                                                                                  = require('./media-publish-packages')
 
@@ -59,7 +58,7 @@ class MediaPublishHost {
 
   parseWord(input                       )                   { return this.core().parseWord(input) }
 
-  async generateAi(input                                                                                         , onAiEvent                           )                   {
+  async generateAi(input                                                                                                                                              , onAiEvent                           )                   {
     return await this.core().generateAi(input, onAiEvent)
   }
 
@@ -67,11 +66,7 @@ class MediaPublishHost {
     return this.core().deleteDoubaoConversation(input)
   }
 
-  readChatGPTImages(input                                            )                   {
-    return this.core().readChatGPTImages(input)
-  }
-
-  deleteChatGPTConversation(input                                            )                   {
+  deleteChatGPTConversation(input                                                                )                   {
     return this.core().deleteChatGPTConversation(input)
   }
 

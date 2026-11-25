@@ -77,7 +77,7 @@ class MediaNodeRuntime {
     }
   }
 
-  async generateAi(payload: { kind: string; cookie: string; prompt: string; stream?: boolean; artifactId?: string }, onAiEvent?: (event: unknown) => void): Promise<unknown> {
+  async generateAi(payload: { platform?: 'doubao' | 'chatgpt'; kind: string; cookie: string; prompt: string; stream?: boolean; artifactId?: string; userAgent?: string }, onAiEvent?: (event: unknown) => void): Promise<unknown> {
     if (this.switching) await this.switching
     if (!this.available && this.candidate) await this.activate()
     if (!this.available || this.stopping) throw new Error('创作能力尚未就绪。')
@@ -101,15 +101,7 @@ class MediaNodeRuntime {
     finally { this.activateWhenIdle() }
   }
 
-  async readChatGPTImages(payload: { cookie: string; conversationId: string }): Promise<unknown> {
-    if (this.switching) await this.switching
-    if (!this.available && this.candidate) await this.activate()
-    if (!this.available || this.stopping) throw new Error('ChatGPT 图片读取能力尚未就绪。')
-    try { return await this.rpc({ operation: 'readChatGPTImages', payload, timeoutMs: 180000 }) }
-    finally { this.activateWhenIdle() }
-  }
-
-  async deleteChatGPTConversation(payload: { cookie: string; conversationId: string }): Promise<unknown> {
+  async deleteChatGPTConversation(payload: { cookie: string; conversationId: string; userAgent?: string }): Promise<unknown> {
     if (this.switching) await this.switching
     if (!this.available && this.candidate) await this.activate()
     if (!this.available || this.stopping) throw new Error('ChatGPT 会话删除能力尚未就绪。')
