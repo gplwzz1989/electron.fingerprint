@@ -858,8 +858,8 @@ function registerIpc () {
           (Array.isArray(result.data?.cookies) && result.data.cookies.length > 0) ||
           (result.data?.storage && Object.keys(result.data.storage).length > 0)
         )
-        // 成功提取并推送会话凭证后，在当前打开的 Tab 生命周期内只触发一次，避免重复 Push
-        if (hasCredentials) {
+        // 平台账号在当前 Tab 生命周期内只自动 Push 一次；网站账号（custom）允许在后续 Cookie 变化或关闭时持续同步最新凭证。
+        if (hasCredentials && authConfig.type !== 'custom') {
           tab.hasPushedAuthUpdate = true
           cleanup()
         }
@@ -879,6 +879,8 @@ function registerIpc () {
 
     const onFinishLoad = () => {
       if (tab.hasPushedAuthUpdate || contents.isDestroyed()) return
+      // 网站账号（custom）刚打开时刚恢复过会话，不在加载完成 1.5s 后盲目回写旧 Cookie，避免无意义递增服务端版本并锁死后续同步。
+      if (authConfig.type === 'custom') return
       setTimeout(() => {
         if (!tab.hasPushedAuthUpdate && !contents.isDestroyed()) void triggerSave()
       }, 1500)
@@ -1670,21 +1672,62 @@ function registerIpc () {
           timestamp: Date.now()
         }
       } else {
+        const customHosts = new Set()
+        const addHostWithRelated = rawUrl => {
+          if (!rawUrl || typeof rawUrl !== 'string') return
+          try {
+            const h = new URL(rawUrl).hostname.toLowerCase()
+            if (!h) return
+            customHosts.add(h)
+            if (h === 'chatgpt.com' || h.endsWith('.chatgpt.com') || h === 'openai.com' || h.endsWith('.openai.com')) {
+              for (const related of ['chatgpt.com', 'chat.openai.com', 'openai.com', 'auth.openai.com', 'auth0.openai.com']) {
+                customHosts.add(related)
+              }
+            }
+          } catch {}
+        }
+        addHostWithRelated(currentUrl)
+        addHostWithRelated(tab.authConfig?.url)
         let cookies = []
         try {
-          const urlObj = new URL(currentUrl)
           const all = await contents.session.cookies.get({})
           cookies = all.filter(c => {
-            if (!c.domain) return false
-            const d = c.domain.replace(/^\./, '')
-            return urlObj.hostname === d || urlObj.hostname.endsWith('.' + d)
+            if (!c?.domain || !c?.name?.trim()) return false
+            if (c.partitionKey !== undefined && c.partitionKey !== null) return false
+            const d = c.domain.replace(/^\./, '').toLowerCase()
+            for (const host of customHosts) {
+              if (host === d || host.endsWith('.' + d) || d.endsWith('.' + host)) return true
+            }
+            return false
           })
-          if (!cookies.length) cookies = await contents.session.cookies.get({ url: currentUrl })
+          if (!cookies.length) {
+            cookies = (await contents.session.cookies.get({ url: currentUrl })).filter(c => c?.name?.trim() && (c.partitionKey === undefined || c.partitionKey === null))
+          }
         } catch {
-          cookies = await contents.session.cookies.get({})
+          cookies = (await contents.session.cookies.get({})).filter(c => c?.name?.trim() && (c.partitionKey === undefined || c.partitionKey === null))
         }
+        let storage = {}
+        try {
+          const pageOrigin = new URL(currentUrl).origin
+          if (pageOrigin && pageOrigin.startsWith('https://')) {
+            const rawStorage = await contents.executeJavaScript('try { Object.fromEntries(Object.keys(localStorage).map(k => [k, localStorage.getItem(k)])) } catch { ({}) }')
+            if (rawStorage && typeof rawStorage === 'object') {
+              const stringMap = {}
+              let totalBytes = 0
+              for (const [k, v] of Object.entries(rawStorage)) {
+                if (typeof k !== 'string' || k.length > 512) continue
+                const strVal = typeof v === 'string' ? v : (v !== null && v !== undefined ? String(v) : '')
+                totalBytes += k.length + strVal.length
+                if (totalBytes > 120000) break
+                stringMap[k] = strVal
+              }
+              if (Object.keys(stringMap).length > 0) storage = { [pageOrigin]: stringMap }
+            }
+          }
+        } catch {}
         payload = {
           type: 'custom',
+          manual,
           tabId: tab.id,
           accountId: tab.authConfig?.accountId || tab.authConfig?.websiteAccountId || null,
           websiteAccountId: tab.authConfig?.websiteAccountId || tab.authConfig?.accountId || null,
@@ -1700,8 +1743,16 @@ function registerIpc () {
             sameSite: c.sameSite || 'unspecified',
             expirationDate: c.expirationDate
           })),
+          storage,
           timestamp: Date.now()
         }
+      }
+
+      const captureAccountId = payload?.websiteAccountId || payload?.accountId
+      if (tab.dataDir && captureAccountId && Array.isArray(payload?.cookies) && payload.cookies.length > 0) {
+        try {
+          await fs.writeFile(path.join(tab.dataDir, 'local-session-capture.json'), JSON.stringify({ operationId: captureAccountId }), { encoding: 'utf8', mode: 0o600 })
+        } catch {}
       }
 
       if (dashboardView && !dashboardView.webContents.isDestroyed()) {
@@ -1769,7 +1820,7 @@ function registerIpc () {
         throw err
       }
       const tab = tabBrowser.getTab(req.id)
-      if (tab && !tab.loading && !tab.view?.webContents?.isLoading() && !tab.hasPushedAuthUpdate && (tab.authType === 'platform' || tab.authType === 'custom') && (tab.authConfig?.accountId || tab.authConfig?.websiteAccountId)) {
+      if (tab && !tab.loading && !tab.view?.webContents?.isLoading() && (!tab.hasPushedAuthUpdate || tab.authType === 'custom') && (tab.authType === 'platform' || tab.authType === 'custom') && (tab.authConfig?.accountId || tab.authConfig?.websiteAccountId)) {
         tab.hasPushedAuthUpdate = true
         try {
           await Promise.race([
@@ -1858,7 +1909,7 @@ function registerIpc () {
         if (action === 'reorder') tabBrowser.reorder(payload)
         if (action === 'close') {
           const tab = tabBrowser.getTab(payload)
-          if (tab && !tab.loading && !tab.view?.webContents?.isLoading() && !tab.hasPushedAuthUpdate && (tab.authType === 'platform' || tab.authType === 'custom') && (tab.authConfig?.accountId || tab.authConfig?.websiteAccountId)) {
+          if (tab && !tab.loading && !tab.view?.webContents?.isLoading() && (!tab.hasPushedAuthUpdate || tab.authType === 'custom') && (tab.authType === 'platform' || tab.authType === 'custom') && (tab.authConfig?.accountId || tab.authConfig?.websiteAccountId)) {
             tab.hasPushedAuthUpdate = true
             try {
               await Promise.race([
