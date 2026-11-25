@@ -4,25 +4,25 @@ const path                             = require('node:path')
 const crypto                               = require('node:crypto')
 const { updateUrl, newerVersion }                                                                                                                    = require('./client-updater')
 
-                           
-                                         
-                 
-                                    
-                                               
-                                                        
- 
-                                                                  
-                                                                                                          
+
+
+
+
+
+
+
+
+
 
 class MediaNodePackages {
-                   directory        
-                   bundledDirectory        
-                   source        
-                   channel        
-                   runtime                
-                   fetcher              
-          operation                
-          release          
+                   directory
+                   bundledDirectory
+                   source
+                   channel
+                   runtime
+                   fetcher
+          operation
+          release
   state = { status: 'idle', message: '正在读取发布功能包。' }
   static          maximumBytes = 16 * 1024 * 1024
 
@@ -110,12 +110,12 @@ class MediaNodePackages {
   }
 
           manifest(value         )                  {
-    const data = value                                   
+    const data = value
     if (!data || data.format !== 'media-platform-node-release/1' || data.apiVersion !== 'media-platform-api/1' ||
       typeof data.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(data.version) || data.runtime?.kind !== 'node' || !/^\d+\.\d+\.\d+$/.test(data.runtime.minVersion) ||
       newerVersion(data.runtime.minVersion, process.versions.node) || !data.entry || !/^[a-zA-Z0-9._-]+\.cjs$/.test(data.entry.file) || data.entry.file.startsWith('.') ||
       !/^[a-f0-9]{64}$/.test(data.entry.sha256) || !Number.isSafeInteger(data.entry.bytes) || data.entry.bytes < 1 || data.entry.bytes > MediaNodePackages.maximumBytes) throw new Error('发布功能包清单无效或运行时版本不兼容。')
-    return structuredClone(data)                   
+    return structuredClone(data)
   }
 
           async verify(input         )                {
@@ -140,4 +140,3 @@ class MediaNodePackages {
 }
 
 module.exports = { MediaNodePackages }
-

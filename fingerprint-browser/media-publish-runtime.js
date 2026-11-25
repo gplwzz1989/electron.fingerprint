@@ -1,33 +1,33 @@
 // 由 scripts/build-media-publish.ts 从 TypeScript 源码生成。
-                                                      
-                                                                                            
+
+
 
 const { fork }                                      = require('node:child_process')
 const crypto                               = require('node:crypto')
 const path                             = require('node:path')
 
-                        
-                                         
-                 
-                                    
-                                               
-                                                        
- 
-                                                                   
-                                                                                                                                                                                       
-                                                                                                                                                                       
+
+
+
+
+
+
+
+
+
+
 
 class MediaNodeRuntime {
-                   stateDirectory        
-                   encryptionKey            
-                   onEvent                                            
+                   stateDirectory
+                   encryptionKey
+                   onEvent
                    pending = new Map                     ()
                    activeJobs = new Map                ()
                    sequences = new Map                                               ()
-          child               
-          release              
-          candidate              
-          switching                
+          child
+          release
+          candidate
+          switching
           stopping = false
           initialized = false
 
@@ -53,14 +53,14 @@ class MediaNodeRuntime {
     if (!this.available || this.stopping) throw new Error('平台发布能力尚未就绪，请检查客户端能力版本。')
     const result = await this.rpc(input)
     if (input.operation === 'submitPublish') {
-      const admission = result                                                              
+      const admission = result
       if (admission.ok) for (const entry of admission.data.accepted) {
         const known = this.sequences.get(entry.jobId)
         if (!known || known.active) this.activeJobs.set(entry.jobId, known?.sequence ?? 0)
       }
     }
     this.activateWhenIdle()
-    return result                                                
+    return result
   }
 
   async dispose(input                              )                {
@@ -142,7 +142,7 @@ class MediaNodeRuntime {
       child.on('exit', () => this.disconnected(child))
       const initialized = await this.rpc({ operation: 'initialize', payload: {
         ...candidate, ...candidate.manifest, stateDirectory: this.stateDirectory, encryptionKey: this.encryptionKey
-      } })                  
+      } })
       if (!initialized.ok) { child.kill(); throw new Error(initialized.error.message) }
       this.release = candidate
       if (this.candidate === candidate) this.candidate = undefined
@@ -154,7 +154,7 @@ class MediaNodeRuntime {
 
           receive(value         )       {
     if (!value || typeof value !== 'object') return
-    const message = value                                                                       
+    const message = value
     if (message.type === 'ai-event' && typeof message.id === 'string') { this.pending.get(message.id)?.onAiEvent?.(message.event); return }
     if (message.type === 'reply' && typeof message.id === 'string') {
       const call = this.pending.get(message.id)
@@ -213,4 +213,3 @@ class MediaNodeRuntime {
 }
 
 module.exports = { MediaNodeRuntime }
-
