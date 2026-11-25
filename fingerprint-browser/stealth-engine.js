@@ -173,23 +173,36 @@ function generateStealthScript () {
 
   applyChromeToTarget(window)
 
-  // 3. 彻底消除 navigator.webdriver 自动化标记 (Prototype + Instance 双重清理)
+  // 3. 按需消除 navigator.webdriver 自动化标记（原生已为 false 且无实例自有属性时严禁覆写，保持零痕迹）
   try {
-    const webdriverGetter = makeNative(function webdriver() { return false }, 'get webdriver')
-    if (typeof Navigator !== 'undefined' && Navigator.prototype) {
-      Object.defineProperty(Navigator.prototype, 'webdriver', {
-        get: webdriverGetter,
-        enumerable: true,
-        configurable: true
-      })
-    }
     if (typeof navigator !== 'undefined') {
-      try { delete navigator.webdriver } catch (_) {}
-      Object.defineProperty(navigator, 'webdriver', {
-        get: webdriverGetter,
-        enumerable: true,
-        configurable: true
-      })
+      if (Object.getOwnPropertyDescriptor(navigator, 'webdriver')) {
+        try { delete navigator.webdriver } catch (_) {}
+      }
+      if (navigator.webdriver !== false) {
+        const webdriverGetter = makeNative(Object.getOwnPropertyDescriptor({
+          get webdriver () {
+            if (typeof Navigator !== 'undefined' && !(this instanceof Navigator)) {
+              throw new TypeError('Illegal invocation')
+            }
+            return false
+          }
+        }, 'webdriver').get, 'get webdriver')
+        if (typeof Navigator !== 'undefined' && Navigator.prototype) {
+          Object.defineProperty(Navigator.prototype, 'webdriver', {
+            get: webdriverGetter,
+            enumerable: true,
+            configurable: true
+          })
+        }
+        if (navigator.webdriver !== false) {
+          Object.defineProperty(navigator, 'webdriver', {
+            get: webdriverGetter,
+            enumerable: true,
+            configurable: true
+          })
+        }
+      }
     }
   } catch (_) {}
 
@@ -277,7 +290,9 @@ function generateStealthScript () {
     } catch (_) {}
   }
 
-  applyPluginsToTarget(navigator)
+  if (typeof navigator !== 'undefined' && (!navigator.plugins || navigator.plugins.length === 0)) {
+    applyPluginsToTarget(navigator)
+  }
 
   // 5. 规避 Notification 权限查询异常
   try {

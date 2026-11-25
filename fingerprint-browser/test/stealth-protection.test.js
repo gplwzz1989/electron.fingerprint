@@ -101,6 +101,7 @@ function createMockBrowserContext (options = {}) {
     Boolean,
     Function,
     Error,
+    TypeError,
     Promise,
     WeakMap,
     console
@@ -211,9 +212,12 @@ test('Google 登录与 BotGuard 防护对抗测试套件', async (t) => {
     assert.equal(evalInContext('Function.prototype.toString.call(Function.prototype.toString)'), 'function toString() { [native code] }')
   })
 
-  await t.test('3. navigator.webdriver 自动化标识彻底归零', () => {
+  await t.test('3. navigator.webdriver 自动化标识彻底归零且不污染实例自有属性', () => {
     assert.equal(evalInContext('navigator.webdriver'), false, 'navigator.webdriver 必须严格返回 false')
-    assert.equal(evalInContext('Navigator.prototype.webdriver'), false, 'Navigator.prototype.webdriver 必须返回 false')
+    assert.equal(evalInContext('Object.getOwnPropertyDescriptor(navigator, "webdriver")'), undefined, 'navigator 实例上不得存在自有 webdriver 属性')
+    assert.throws(() => evalInContext('Navigator.prototype.webdriver'), /Illegal invocation/, '直接访问 Navigator.prototype.webdriver 必须按原生行为抛出 Illegal invocation')
+    assert.throws(() => evalInContext('Object.getOwnPropertyDescriptor(Navigator.prototype, "webdriver").get.call({})'), /Illegal invocation/, '非 Navigator 实例调用 webdriver getter 必须抛出 Illegal invocation')
+    assert.throws(() => evalInContext('new (Object.getOwnPropertyDescriptor(Navigator.prototype, "webdriver").get)()'), /not a constructor/, 'webdriver getter 不得作为构造函数')
   })
 
   await t.test('4. 真实 Chrome 5 插件系统 (PluginArray & MimeTypeArray)', () => {
@@ -376,5 +380,45 @@ test('Google 登录与 BotGuard 防护对抗测试套件', async (t) => {
     assert.doesNotThrow(() => {
       evalInContext(script)
     })
+  })
+
+  await t.test('9. 原生内核已隐藏 webdriver 且内置插件完整时不覆盖原型或污染 navigator 实例', () => {
+    class NativeNavigator {}
+    const nativeGetter = () => false
+    Object.defineProperty(NativeNavigator.prototype, 'webdriver', {
+      get: nativeGetter,
+      enumerable: true,
+      configurable: true
+    })
+    const fakePlugins = { length: 5 }
+    Object.defineProperty(NativeNavigator.prototype, 'plugins', {
+      get: () => fakePlugins,
+      enumerable: true,
+      configurable: true
+    })
+    const nativeContext = {
+      Navigator: NativeNavigator,
+      Object,
+      Array,
+      String,
+      Number,
+      Boolean,
+      Function,
+      Error,
+      Promise,
+      WeakMap,
+      Date,
+      Math,
+      console
+    }
+    nativeContext.window = nativeContext
+    nativeContext.navigator = new NativeNavigator()
+    const nativeSandbox = vm.createContext(nativeContext)
+    vm.runInContext(generateStealthScript(), nativeSandbox)
+
+    assert.equal(nativeContext.navigator.webdriver, false)
+    assert.deepEqual(Object.getOwnPropertyNames(nativeContext.navigator), [], 'navigator 实例必须保持零自有属性')
+    assert.equal(Object.getOwnPropertyDescriptor(NativeNavigator.prototype, 'webdriver').get, nativeGetter, '不得覆写原本已正常的原生 webdriver getter')
+    assert.equal(Object.getOwnPropertyDescriptor(NativeNavigator.prototype, 'plugins').get(), fakePlugins, '内置 5 插件已存在时不得覆盖或写回实例')
   })
 })
