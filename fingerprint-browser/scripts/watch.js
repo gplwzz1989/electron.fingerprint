@@ -23,10 +23,10 @@ if (!runtime) { console.error('未找到已有运行时，请设置 FP_ELECTRON_
     try {
       await stopChild()
       if (stopping) return
-      const options = getLaunchOptions(env, process.env.REMOTE_DEBUGGING ? ['--remote-debugging-port=0'] : [])
+      const options = getLaunchOptions({ envVars: env, runtimeRoot: runtime, extraArgs: process.env.REMOTE_DEBUGGING ? ['--remote-debugging-port=0'] : [] })
       console.log('正在启动源码客户端，应用日志将直接输出到当前控制台。')
       child = spawn(options.executable, options.args, { ...options.options, stdio: 'inherit', windowsHide: true })
-      child.once('error', () => console.error('源码客户端启动失败，请检查运行时路径。'))
+      child.once('error', (err) => console.error('源码客户端启动失败，请检查运行时路径。', err))
     } catch { console.error('源码客户端未能启动，请检查运行时与开发配置。') } finally { restarting = false; if (pending) { pending = false; void restart() } }
   }
   const watcher = fs.watch(root, { recursive: true }, (_event, file) => {
