@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto')
 const { app, BrowserWindow, WebContentsView, Menu, dialog, ipcMain, shell, safeStorage, screen, webContents, session, protocol, net } = require('electron/main')
 const { pathToFileURL } = require('node:url')
 const { findCachedImage, sanitizeMediaFileName } = require('./media-asset-cache')
+const { localMediaResponse } = require('./local-media-response')
 const { TabCapabilities } = require('./tab-capabilities')
 const { bridgeArguments } = require('./client-api-contract')
 const {
@@ -2577,16 +2578,7 @@ async function start () {
         }
         const isAllowed = !referrer || allowedOrigins.some(origin => referrer.startsWith(origin))
         if (!isAllowed) return new Response('Forbidden', { status: 403 })
-        const res = await net.fetch(pathToFileURL(filePath).toString())
-        const headers = new Headers(res.headers)
-        headers.set('Access-Control-Allow-Origin', '*')
-        headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS')
-        headers.set('Cross-Origin-Resource-Policy', 'cross-origin')
-        return new Response(res.body, {
-          status: res.status,
-          statusText: res.statusText,
-          headers
-        })
+        return await localMediaResponse(filePath, request, (url, options) => net.fetch(url, options))
       } catch {
         return new Response('File not found', { status: 404 })
       }
