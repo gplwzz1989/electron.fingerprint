@@ -3,6 +3,7 @@ const fs = require('node:fs/promises')
 const { randomUUID } = require('node:crypto')
 const { app, BrowserWindow, WebContentsView, Menu, dialog, ipcMain, shell, safeStorage, screen, webContents, session, protocol, net } = require('electron/main')
 const { pathToFileURL } = require('node:url')
+const { findCachedImage, sanitizeMediaFileName } = require('./media-asset-cache')
 const { TabCapabilities } = require('./tab-capabilities')
 const { bridgeArguments } = require('./client-api-contract')
 const {
@@ -1187,6 +1188,12 @@ function registerIpc () {
     if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以下载或保存本地资源。')
     try {
       const directory = path.join(app.getPath('userData'), 'media-assets')
+      if (input?.cacheOnly === true) {
+        const cached = await findCachedImage(directory, input)
+        if (!cached) return { ok: false, error: '未找到匹配的本地图片。' }
+        mediaPublishHost?.allowLocalFile(cached.localPath)
+        return { ok: true, data: { ...cached, url: `local-media://local/?path=${encodeURIComponent(cached.localPath)}` } }
+      }
       await fs.mkdir(directory, { recursive: true })
 
       let buffer
@@ -1219,7 +1226,7 @@ function registerIpc () {
 
       if (buffer.byteLength > 100 * 1024 * 1024) throw new MediaClientError('INVALID_INPUT', '资源文件不能超过 100 MB。')
 
-      let requested = (typeof input?.filename === 'string' ? input.filename : '').replace(/[\x00-\x1f<>:"/\\|?*]/g, '_').trim()
+      let requested = sanitizeMediaFileName(input?.filename)
       if (!requested) {
         requested = `res_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${ext}`
       } else if (!path.extname(requested)) {

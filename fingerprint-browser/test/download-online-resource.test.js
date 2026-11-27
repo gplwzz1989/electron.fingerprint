@@ -110,3 +110,24 @@ test('download-online-resource 逻辑校验：支持 HTTP 在线下载及 data: 
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('素材回查按内容匹配旧图片，支持改名且拒绝内容不同的同名文件', async () => {
+  const { createHash } = require('node:crypto')
+  const { findCachedImage } = require('../media-asset-cache')
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-media-cache-'))
+  const original = Buffer.from('原始图片')
+  const another = Buffer.from('其他图片')
+  const renamed = path.join(directory, 'renamed.jpg')
+  fs.writeFileSync(renamed, original)
+  fs.writeFileSync(path.join(directory, 'archived.jpg'), another)
+  const metadata = {
+    filename: 'archived.jpg',
+    byteLength: original.length,
+    sha256: createHash('sha256').update(original).digest('hex'),
+    mimeType: 'image/jpeg'
+  }
+  const found = await findCachedImage(directory, metadata)
+  assert.equal(found?.localPath, renamed)
+  assert.equal(await findCachedImage(directory, { ...metadata, sha256: '0'.repeat(64) }), null)
+  assert.equal(await findCachedImage(directory, { ...metadata, byteLength: metadata.byteLength + 1 }), null)
+})
