@@ -14,10 +14,10 @@
 | --- | --- |
 | `runtime()` | 返回平台、内核、环境、应用名称和协议版本 |
 | `prepareLaunch({scope,resourceId})` | 创建六十秒内有效、绑定当前页面的加密请求 |
-| `launchEncrypted({requestId,envelope,capabilities?,allowedOrigins?})` | 主进程解密并验证配置，创建或恢复独立环境 |
+| `launchEncrypted({requestId,envelope,capabilities?,allowedOrigins?,background?,autoclose_time?})` | 主进程解密并验证配置，创建或恢复独立环境；`background: true` 时在后台静默运行且不在标签栏展示，仅此时 `autoclose_time`（秒）在页面加载完成后开始倒计时自动关闭 |
 | `tabs()` / `selectTab(id)` / `closeTab(id)` | 查询及管理标签 |
 | `navigate({id,url,action})` / `dashboard()` | 导航或回到固定首页 |
-| `createTab(options)` | 创建可配置权限的系统网页标签 |
+| `createTab(options)` | 创建可配置权限的系统网页标签（支持 `background` 与 `autoclose_time` 秒级加载后自动销毁） |
 | `setTabCapabilities(options)` | 固定首页管理系统标签权限 |
 | `requestLocalApi({path,method,body})` | 调用当前客户端本地接口，由主进程附加令牌 |
 | `observeSession({tabId,origins,paths?,documentPaths?,storageKeys?,publicKey,operationId})` | 仅固定首页可创建十五分钟内有效的会话观察；来源必须为 HTTPS |

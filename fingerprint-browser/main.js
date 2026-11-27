@@ -1310,8 +1310,40 @@ function registerIpc () {
             console.warn('[环境启动] 更新环境配置跳过:', updateErr?.message || updateErr)
           }
         }
+        const launchOptions = {
+          waitForPageLoad: false,
+          background: payload?.background ?? payload?.backgroud,
+          autoclose_time: payload?.autoclose_time ?? payload?.auto_closetime
+        }
+        const isBackgroundLaunch = Boolean(launchOptions.background)
         const tabIds = tabBrowser.tabIdsForEnvironment(existing.id)
         if (tabIds.length) {
+          if (isBackgroundLaunch) {
+            const isWebsite = decrypted.platform === 'website' || decrypted.id?.startsWith('web-') || decrypted.type === 'website'
+            const authType = isWebsite ? 'custom' : (decrypted.platformKey || decrypted.platform ? 'platform' : null)
+            const authConfig = {
+              type: authType,
+              accountId: decrypted.id,
+              platformKey: isWebsite ? null : (decrypted.platformKey || decrypted.platform || null),
+              expectedUserId: decrypted.platformUserId || '',
+              websiteAccountId: isWebsite ? decrypted.id : null,
+              name: profile.name
+            }
+            const policy = {
+              ...capabilityRegistry.normalize({
+                capabilities: payload.capabilities ?? ['*'],
+                allowedOrigins: payload.allowedOrigins ?? (/^https?:/.test(profile.url) ? [new URL(profile.url).origin] : [])
+              }),
+              authType,
+              authConfig,
+              name: profile.name
+            }
+            const openResult = await tabBrowser.openPage(existing, randomUUID(), profile.url, policy, restoredSession, launchOptions)
+            if (openResult.tabId) {
+              attachAccountSessionObserver(openResult.tabId, authConfig)
+            }
+            return { ok: true, environmentId: existing.id, ...openResult }
+          }
           const activeTab = tabBrowser.getTab?.(tabIds[0])
           if (activeTab && !isWebsiteAccount && (decrypted.platformKey || decrypted.platform)) {
             const nextExpected = decrypted.platformUserId || ''
@@ -1352,7 +1384,7 @@ function registerIpc () {
           authConfig,
           name: profile.name
         }
-        const reopenResult = await tabBrowser.reopen(existing.id, policy, restoredSession, { waitForPageLoad: false })
+        const reopenResult = await tabBrowser.reopen(existing.id, policy, restoredSession, launchOptions)
         if (reopenResult.tabId) {
           attachAccountSessionObserver(reopenResult.tabId, authConfig)
         }
@@ -1378,7 +1410,11 @@ function registerIpc () {
         authConfig,
         name: profile.name
       }
-      const openResult = await tabBrowser.openEnvironment(environment, policy, restoredSession, { waitForPageLoad: false })
+      const openResult = await tabBrowser.openEnvironment(environment, policy, restoredSession, {
+        waitForPageLoad: false,
+        background: payload?.background ?? payload?.backgroud,
+        autoclose_time: payload?.autoclose_time ?? payload?.auto_closetime
+      })
       if (openResult.tabId) {
         attachAccountSessionObserver(openResult.tabId, authConfig)
       }
@@ -1396,7 +1432,7 @@ function registerIpc () {
     else if (action === 'tabs-menu') {
       Menu.buildFromTemplate([
         { label: '首页 · 栖界', type: 'checkbox', checked: !tabBrowser.activeId, click: () => tabBrowser.selectDashboard() },
-        ...[...tabBrowser.tabs.values()].map((tab, index) => ({ label: `${index + 1}. ${(tab.title || tab.profile?.name || '新标签页').slice(0, 90).replace(/&/g, '&&')}`, type: 'checkbox', checked: tab.id === tabBrowser.activeId, click: () => { if (tabBrowser.tabs.has(tab.id)) tabBrowser.select(tab.id) } }))
+        ...[...tabBrowser.tabs.values()].filter(tab => !tab.background).map((tab, index) => ({ label: `${index + 1}. ${(tab.title || tab.profile?.name || '新标签页').slice(0, 90).replace(/&/g, '&&')}`, type: 'checkbox', checked: tab.id === tabBrowser.activeId, click: () => { if (tabBrowser.tabs.has(tab.id)) tabBrowser.select(tab.id) } }))
       ]).popup({ window: dashboardWindow })
     }
     else if (action === 'menu') {
@@ -1818,7 +1854,10 @@ function registerIpc () {
       if (req?.managed) {
         res = await tabBrowser.createManaged(req)
       } else {
-        res = await tabBrowser.openOrdinary(req?.url)
+        res = await tabBrowser.openOrdinary(req?.url, {
+          background: req?.background ?? req?.backgroud,
+          autoclose_time: req?.autoclose_time ?? req?.auto_closetime
+        })
       }
       return createResponseEnvelope(true, { tabId: res.tabId }, 'SUCCESS', '创建标签页成功', req?.traceId)
     } catch (err) {

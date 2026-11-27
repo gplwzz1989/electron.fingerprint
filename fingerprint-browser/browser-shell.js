@@ -65,7 +65,8 @@
   function render (rawSnapshot) {
     if (draggingId) { pendingState = rawSnapshot; return }
     const snapshot = (rawSnapshot && typeof rawSnapshot === 'object') ? (rawSnapshot.data || rawSnapshot) : { tabs: [], home: {} }
-    const rawTabs = Array.isArray(snapshot.tabs) ? snapshot.tabs : []
+    const allTabs = Array.isArray(snapshot.tabs) ? snapshot.tabs : []
+    const rawTabs = allTabs.filter(entry => !entry?.background)
     const oldTab = (Array.isArray(state.tabs) ? state.tabs : []).find(entry => entry.id === state.activeId) || state.home
     const changed = state.activeId !== snapshot.activeId; state = { ...snapshot, tabs: rawTabs }
     if (changed) editing = false

@@ -288,7 +288,10 @@ class AutomationServer {
       }
       const environmentId = body.environmentId || body.id
       const targetUrl = body.url ? normalizeUrl(body.url) : undefined
-      const result = await this.tabBrowser.openPageTab(environmentId, targetUrl)
+      const result = await this.tabBrowser.openPageTab(environmentId, targetUrl, {
+        background: body.background ?? body.backgroud,
+        autoclose_time: body.autoclose_time ?? body.auto_closetime
+      })
       return { ok: true, ...result, ...this.tabBrowser.snapshot() }
     }
 

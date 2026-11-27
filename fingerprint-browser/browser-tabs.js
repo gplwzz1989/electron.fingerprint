@@ -203,9 +203,10 @@ class TabBrowser {
       activeId: this.activeId,
       maximized: this.window?.isMaximized?.() || false,
       home: home && !home.isDestroyed() ? { url: home.getURL() || this.homeUrl, loading: home.isLoading(), canGoBack: home.navigationHistory.canGoBack(), canGoForward: home.navigationHistory.canGoForward(), error: this.homeError || '' } : {},
-      tabs: [...this.tabs.values()].map(tab => !tab.profile ? ({ id: tab.id, kind: tab.kind, hasFingerprint: Boolean(tab.hasFingerprint), favicon: tab.favicon || '', authType: tab.authType || null, showSaveButton: tab.showSaveButton !== undefined ? Boolean(tab.showSaveButton) : true, saving: Boolean(tab.saving), ownerEnvironmentId: tab.ownerEnvironmentId, profileId: tab.ownerEnvironmentId ? this.environmentRepository.get(tab.ownerEnvironmentId)?.profileId : undefined, title: tab.title, url: tab.url, loading: tab.loading, error: tab.error, canGoBack: tab.view.webContents.navigationHistory.canGoBack(), canGoForward: tab.view.webContents.navigationHistory.canGoForward() }) : ({
+      tabs: [...this.tabs.values()].map(tab => !tab.profile ? ({ id: tab.id, kind: tab.kind, background: Boolean(tab.background), hasFingerprint: Boolean(tab.hasFingerprint), favicon: tab.favicon || '', authType: tab.authType || null, showSaveButton: tab.showSaveButton !== undefined ? Boolean(tab.showSaveButton) : true, saving: Boolean(tab.saving), ownerEnvironmentId: tab.ownerEnvironmentId, profileId: tab.ownerEnvironmentId ? this.environmentRepository.get(tab.ownerEnvironmentId)?.profileId : undefined, title: tab.title, url: tab.url, loading: tab.loading, error: tab.error, canGoBack: tab.view.webContents.navigationHistory.canGoBack(), canGoForward: tab.view.webContents.navigationHistory.canGoForward() }) : ({
         id: tab.id,
         kind: 'managed',
+        background: Boolean(tab.background),
         hasFingerprint: Boolean(tab.hasFingerprint),
         favicon: tab.favicon || '',
         authType: tab.authType || null,
@@ -456,9 +457,45 @@ class TabBrowser {
     contents.openDevTools({ mode: 'detach', activate: true })
   }
 
+  normalizeBackgroundAutoCloseOptions (options = {}) {
+    const background = Boolean(options?.background ?? options?.backgroud)
+    const rawSeconds = options?.autoclose_time ?? options?.auto_closetime
+    const seconds = background && rawSeconds !== undefined && rawSeconds !== null && rawSeconds !== '' ? Number(rawSeconds) : 0
+    const autoCloseMs = background && Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 1000) : 0
+    return { background, autoCloseMs }
+  }
+
+  scheduleAutoCloseAfterLoad (tab, contents, autoCloseMs) {
+    if (!tab?.background || !(autoCloseMs > 0) || !contents) return
+    const cleanup = () => {
+      contents.removeListener?.('did-finish-load', onLoadFinished)
+      contents.removeListener?.('did-fail-load', onLoadFailed)
+    }
+    const startCountdown = () => {
+      cleanup()
+      if (tab.autoCloseStarted || tab.closing || tab.closed || tab.closePromise || !this.tabs.has(tab.id)) return
+      tab.autoCloseStarted = true
+      tab.autoCloseTimer = setTimeout(() => {
+        tab.autoCloseTimer = null
+        void this.close(tab.id).catch(() => {})
+      }, autoCloseMs)
+    }
+    const onLoadFinished = () => startCountdown()
+    const onLoadFailed = (_event, code, _description, _url, isMainFrame) => {
+      if (isMainFrame && code !== -3) startCountdown()
+    }
+    tab.cleanupAutoCloseListeners = cleanup
+    tab.startAutoCloseCountdown = startCountdown
+    contents.once('did-finish-load', onLoadFinished)
+    contents.on('did-fail-load', onLoadFailed)
+  }
+
   async openOrdinary (targetUrl = 'about:blank', options = {}) {
     const url = normalizeUrl(targetUrl)
     await this.ensureWindow()
+    const { background, autoCloseMs } = typeof this.normalizeBackgroundAutoCloseOptions === 'function'
+      ? this.normalizeBackgroundAutoCloseOptions(options)
+      : { background: Boolean(options?.background ?? options?.backgroud), autoCloseMs: 0 }
     const kind = options.kind === 'managed' ? 'managed' : 'ordinary'
     const tabSession = options.session || session.fromPartition(kind === 'ordinary' ? 'persist:ordinary-browser' : `persist:managed-${randomUUID()}`)
     this.onSessionCreated(tabSession)
@@ -473,7 +510,7 @@ class TabBrowser {
     const pinnedTitle = options.name ? String(options.name).trim() : null
     const authType = options.authType || null
     const showSaveButton = options.showSaveButton !== undefined ? Boolean(options.showSaveButton) : true
-    const tab = { id: randomUUID(), kind, ownerEnvironmentId: options.ownerEnvironmentId, view, title: pinnedTitle || '新标签页', pinnedTitle, authType, showSaveButton, saving: false, authConfig: options.authConfig || null, url, error: '', loading: false, networkProxy: options.proxy }
+    const tab = { id: randomUUID(), kind, background, autoCloseMs, autoCloseTimer: null, autoCloseStarted: false, ownerEnvironmentId: options.ownerEnvironmentId, view, title: pinnedTitle || '新标签页', pinnedTitle, authType, showSaveButton, saving: false, authConfig: options.authConfig || null, url, error: '', loading: false, networkProxy: options.proxy }
     tab.hasFingerprint = [...this.tabs.values()].some(entry => entry.view.webContents.session === tabSession && entry.hasFingerprint)
     this.trackTabIcon(tab)
     this.tabs.set(tab.id, tab)
@@ -493,7 +530,9 @@ class TabBrowser {
     for (const name of ['did-navigate', 'did-navigate-in-page']) contents.on(name, () => { tab.url = contents.getURL() === NEW_TAB_URL ? 'about:blank' : contents.getURL(); this.notify() })
     contents.on('did-fail-load', (_event, code, _description, _url, main) => { if (main && code !== -3) { tab.error = '网页加载失败，请检查网址和网络后刷新。'; this.notify() } })
     contents.on('render-process-gone', () => { tab.error = '网页进程已退出，请刷新后重试。'; this.notify() })
-    this.select(tab.id)
+    this.scheduleAutoCloseAfterLoad?.(tab, contents, autoCloseMs)
+    if (!background) this.select(tab.id)
+    else this.notify()
     if (options.waitForPageLoad === false) {
       tab.loading = true
       this.notify()
@@ -507,9 +546,10 @@ class TabBrowser {
           tab.loading = false
           tab.error = '网页加载失败，请检查网址和网络后刷新。'
           this.notify()
+          tab.startAutoCloseCountdown?.()
         }
       })()
-      if (url === 'about:blank' && kind === 'ordinary') { this.window.webContents.focus(); this.window.webContents.send('shell:focus-address') }
+      if (!background && url === 'about:blank' && kind === 'ordinary') { this.window.webContents.focus(); this.window.webContents.send('shell:focus-address') }
       return { tabId: tab.id, loading: true }
     }
     try {
@@ -522,8 +562,9 @@ class TabBrowser {
       if (error?.code === 'ERR_ABORTED' || error?.errno === -3) return { tabId: tab.id }
       tab.error = '网页加载失败，请检查网址和网络后刷新。'
       this.notify()
+      tab.startAutoCloseCountdown?.()
     }
-    if (url === 'about:blank' && kind === 'ordinary') { this.window.webContents.focus(); this.window.webContents.send('shell:focus-address') }
+    if (!background && url === 'about:blank' && kind === 'ordinary') { this.window.webContents.focus(); this.window.webContents.send('shell:focus-address') }
     return { tabId: tab.id }
   }
 
@@ -557,8 +598,12 @@ class TabBrowser {
     if (payload.environmentId && !environment) throw new ProfileValidationError('找不到要使用的浏览器环境。')
     const url = normalizeUrl(payload.url || environment?.creationUrl || 'about:blank')
     const policy = this.capabilityRegistry.normalize({ capabilities: payload.capabilities ?? ['*'], allowedOrigins: payload.allowedOrigins ?? (/^https?:/.test(url) ? [new URL(url).origin] : []) })
-    if (environment) return await this.openPage(environment, randomUUID(), url, policy)
-    return await this.openOrdinary(url, { kind: 'managed', ...policy })
+    const tabOptions = {
+      background: payload.background ?? payload.backgroud,
+      autoclose_time: payload.autoclose_time ?? payload.auto_closetime
+    }
+    if (environment) return await this.openPage(environment, randomUUID(), url, policy, undefined, tabOptions)
+    return await this.openOrdinary(url, { kind: 'managed', ...policy, ...tabOptions })
   }
 
   setCapabilities (payload) {
@@ -613,19 +658,23 @@ class TabBrowser {
     return await this.openPage(environment, environment.id, undefined, policy, sessionSnapshot, options)
   }
 
-  async openPageTab (environmentId, targetUrl) {
+  async openPageTab (environmentId, targetUrl, options = {}) {
     const environment = this.environmentRepository.get(environmentId)
     if (!environment) throw new ProfileValidationError('找不到浏览器环境。')
     if (!this.isOpen(environment.id)) throw new ProfileValidationError('请先打开浏览器环境，再新建网页标签。')
-    const existing = [...this.tabs.values()].find(tab => tab.environmentId === environment.id)
-    if (existing) {
-      this.select(existing.id)
-      return { tabId: existing.id, reused: true }
+    const { background } = this.normalizeBackgroundAutoCloseOptions(options)
+    if (!background) {
+      const existing = [...this.tabs.values()].find(tab => tab.environmentId === environment.id && !tab.background)
+      if (existing) {
+        this.select(existing.id)
+        return { tabId: existing.id, reused: true }
+      }
     }
-    return await this.openPage(environment, randomUUID(), targetUrl)
+    return await this.openPage(environment, randomUUID(), targetUrl, {}, undefined, options)
   }
 
   async openPage (environment, tabId, targetUrl, policy = {}, sessionSnapshot, options = {}) {
+    const { background, autoCloseMs } = this.normalizeBackgroundAutoCloseOptions(options)
     const profile = {
       id: environment.profileId,
       name: environment.profileName,
@@ -685,7 +734,7 @@ class TabBrowser {
     const pinnedTitle = policy.name ? String(policy.name).trim() : null
     const authType = policy.authType || null
     const showSaveButton = policy.showSaveButton !== undefined ? Boolean(policy.showSaveButton) : true
-    const tab = { id: tabId, kind: 'managed', hasFingerprint: Boolean(snapshot.fingerprint?.enabled), environmentId: environment.id, dataDir, profile: snapshot, view, proxyBridge, title: pinnedTitle || '新标签', pinnedTitle, authType, showSaveButton, saving: false, authConfig: policy.authConfig || null, url, warning, error: '', loading: false, preserveLastUrl, popups: new Set() }
+    const tab = { id: tabId, kind: 'managed', background, autoCloseMs, autoCloseTimer: null, autoCloseStarted: false, hasFingerprint: Boolean(snapshot.fingerprint?.enabled), environmentId: environment.id, dataDir, profile: snapshot, view, proxyBridge, title: pinnedTitle || '新标签', pinnedTitle, authType, showSaveButton, saving: false, authConfig: policy.authConfig || null, url, warning, error: '', loading: false, preserveLastUrl, popups: new Set() }
     const contents = view.webContents
     this.capabilityRegistry?.register(contents, 'managed', { capabilities: ['*'], allowedOrigins: /^https?:/.test(url) ? [new URL(url).origin] : [], ...policy })
     let restore = null
@@ -738,7 +787,9 @@ class TabBrowser {
     await this.environmentRepository.update(environment.id, { status: 'open' })
     this.onEnvironmentChanged()
     this.tabs.set(tabId, tab)
-    this.select(tabId)
+    this.scheduleAutoCloseAfterLoad(tab, contents, autoCloseMs)
+    if (!background) this.select(tabId)
+    else this.notify()
     if (options.waitForPageLoad === false) {
       tab.loading = true
       this.notify()
@@ -758,6 +809,7 @@ class TabBrowser {
           tab.loading = false
           tab.error = error instanceof ProfileValidationError ? error.message : '网页加载失败，请检查网址和网络连接。'
           this.notify()
+          tab.startAutoCloseCountdown?.()
         })
       return { tabId, warning, loading: true }
     }
@@ -783,6 +835,7 @@ class TabBrowser {
       if (this.tabs.has(tabId)) {
         tab.error = '网页加载失败，请检查网址和网络连接。'
         this.notify()
+        tab.startAutoCloseCountdown?.()
       }
       if (error instanceof ProfileValidationError) throw error
       throw new ProfileValidationError('网页加载失败，标签已保留，可修改网址后重试。')
@@ -827,6 +880,11 @@ class TabBrowser {
     if (!tab) return { ok: true, closed: true }
     if (tab.closePromise) return await tab.closePromise
     tab.closing = true
+    if (tab.autoCloseTimer) {
+      clearTimeout(tab.autoCloseTimer)
+      tab.autoCloseTimer = null
+    }
+    tab.cleanupAutoCloseListeners?.()
     const contents = tab.view?.webContents
     tab.closePromise = (async () => {
       if (contents && !contents.isDestroyed()) {
@@ -878,7 +936,7 @@ class TabBrowser {
       tab.proxyBridge?.close()
       if (this.activeId === id) {
         this.activeId = null
-        const nextId = order.slice(closingIndex + 1).find(key => this.tabs.has(key)) || order.slice(0, closingIndex).reverse().find(key => this.tabs.has(key))
+        const nextId = order.slice(closingIndex + 1).find(key => this.tabs.has(key) && !this.tabs.get(key)?.background) || order.slice(0, closingIndex).reverse().find(key => this.tabs.has(key) && !this.tabs.get(key)?.background)
         if (nextId) this.select(nextId)
       }
       this.layout()
