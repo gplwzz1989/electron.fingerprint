@@ -360,20 +360,18 @@ async function preparePlatformAuthorization (owner, input) {
   if (typeof input.scope !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(input.scope)) throw new ProfileValidationError('授权团队标识无效。')
   const resourceId = typeof input.resourceId === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(input.resourceId) ? input.resourceId : null
   const origin = new URL(owner.getURL()).origin
-  const policy = capabilityRegistry.normalize({ capabilities: [], allowedOrigins: [] })
-
-  // 未选择环境时：直接创建受控标签页，不挂载任何环境与指纹配置，使用浏览器原生环境。
-  if (!resourceId) {
-    const result = await tabBrowser.openOrdinary('about:blank', { kind: 'managed', ...policy })
-    return { tabId: result.tabId, environmentId: null }
+  const authConfig = { ...input, type: 'platform', ownerSenderId: owner.id, accountId: task.accountId || input.accountId || null, expectedUserId: task.expectedUserId || input.expectedUserId }
+  const policy = {
+    ...capabilityRegistry.normalize({ capabilities: [], allowedOrigins: [] }),
+    authType: 'platform', showSaveButton: input.showSaveButton !== false, authConfig, name: input.name
   }
 
   let environment
   let result
-  let candidates = environmentRepository.list().filter(item => item.externalReference?.origin === origin && item.externalReference?.scope === input.scope && item.externalReference?.resourceId === resourceId)
+  let candidates = resourceId ? environmentRepository.list().filter(item => item.externalReference?.origin === origin && item.externalReference?.scope === input.scope && item.externalReference?.resourceId === resourceId) : []
 
   // 跨设备或未曾打开过的远端环境：通过服务端提供的启动信封安全初始化本地配置，无需先手动打开环境。
-  if (!candidates.length && input.envelope && input.requestId) {
+  if (resourceId && !candidates.length && input.envelope && input.requestId) {
     try {
       const { profile: decrypted, reference } = encryptedLaunchRequests.consume(owner, { requestId: input.requestId, envelope: input.envelope })
       const nativeId = 'remote-' + require('node:crypto').createHash('sha256').update(JSON.stringify(reference)).digest('hex')
@@ -423,19 +421,8 @@ async function preparePlatformAuthorization (owner, input) {
     }
   }
 
-  if (!environment || !result) {
-    result = await tabBrowser.openOrdinary('about:blank', { kind: 'managed', name: input.name, authType: 'platform', showSaveButton: input.showSaveButton !== false, authConfig: input, ...policy })
-  }
-  const tab = tabBrowser.tabs?.get?.(result.tabId) || null
-  if (tab) {
-    tab.authType = 'platform'
-    tab.showSaveButton = input.showSaveButton !== false
-    if (input.name && typeof input.name === 'string' && input.name.trim()) {
-      tab.pinnedTitle = input.name.trim()
-      tab.title = tab.pinnedTitle
-    }
-    tab.authConfig = { ...input, type: 'platform', ownerSenderId: owner.id }
-  }
+  // 未选择环境时：直接创建受控标签页，不挂载任何环境与指纹配置，使用浏览器原生环境。
+  if (!result) result = await tabBrowser.openOrdinary('about:blank', { kind: 'managed', ...policy })
   return { tabId: result.tabId, environmentId: environment?.id || null }
 }
 
@@ -1525,7 +1512,7 @@ function registerIpc () {
           tab.pinnedTitle = payload.name.trim()
           tab.title = tab.pinnedTitle
         }
-        tab.authConfig = { ...payload, type: 'platform', ownerSenderId: event.sender.id, platformJobId: started.id }
+        tab.authConfig = { ...tab.authConfig, platformJobId: started.id }
         tabBrowser.notify()
       }
       return { ok: true, type: 'platform', tabId: prepared.tabId, ...started }
@@ -1565,6 +1552,11 @@ function registerIpc () {
     if (!id) return null
     const tab = tabBrowser.getTab(id)
     if (!tab) return null
+    if (!manual && tab.authConfig?.task) return null
+    if (tab.authType !== 'platform' && tab.authType !== 'custom') {
+      if (manual) throw new ProfileValidationError('当前标签未关联账号，请从账号列表重新打开或发起授权。')
+      return null
+    }
     if (tab.saving) return { ok: true, saving: true }
     tab.saving = true
     tabBrowser.notify()
@@ -1625,7 +1617,8 @@ function registerIpc () {
 
         platformRuntime ||= new PlatformRuntime(process.env.FP_PLATFORM_RUNTIME_DIR || path.join(process.resourcesPath, 'platform-runtime'))
         const { runtime, rpa } = await platformRuntime.load()
-        const definition = runtime.catalog.find(item => item.key === (tab.authConfig?.task?.platformKey || tab.authConfig?.platformKey))
+        const task = tab.authConfig?.task
+        const definition = runtime.catalog.find(item => item.key === (task?.platformKey || tab.authConfig?.platformKey))
         if (!definition) throw new ProfileValidationError('客户端能力包不支持此平台。')
         if (!definition.origins.includes(new URL(currentUrl).origin)) throw new ProfileValidationError('请返回账号所属平台后再保存登录信息。')
         if (definition.accountInfo) {
@@ -1672,12 +1665,14 @@ function registerIpc () {
           }
         }
         if (!identity?.platformUserId) throw new ProfileValidationError('尚未确认当前登录账号，请等待平台登录完成后重试。')
-        if (tab.authConfig?.expectedUserId && identity.platformUserId !== tab.authConfig.expectedUserId) throw new ProfileValidationError('当前登录账号与原账号不一致，未更新登录信息。')
+        const expectedUserId = task?.expectedUserId || tab.authConfig?.expectedUserId
+        if (expectedUserId && identity.platformUserId !== expectedUserId) throw new ProfileValidationError('当前登录账号与原账号不一致，未更新登录信息。')
         await contents.session.cookies.flushStore()
         cookies = await contents.session.cookies.get({})
         cookies = cookies.filter(cookie => definition.origins.some(origin => { const host = new URL(origin).hostname; const domain = cookie.domain?.replace(/^\./, ''); return domain && (host === domain || host.endsWith('.' + domain)) }))
         storage = Object.fromEntries(Object.entries(storage).filter(([origin]) => definition.origins.includes(origin)).map(([origin, values]) => [origin, Object.fromEntries(Object.entries(values).filter(([key]) => definition.storageKeys.includes(key)))]))
         if (!cookies.length) throw new ProfileValidationError('尚未取得有效登录信息，请完成登录后重试。')
+        if (definition.requiredStorageKeys?.some(key => !storage[new URL(definition.url).origin]?.[key])) throw new ProfileValidationError('平台登录会话尚未准备完整，请稍后重试。')
 
         payload = {
           type: 'platform',
@@ -1686,6 +1681,7 @@ function registerIpc () {
           accountId: tab.authConfig?.accountId || null,
           name: tab.pinnedTitle || tab.title,
           platformKey: tab.authConfig?.task?.platformKey || tab.authConfig?.platformKey || null,
+          ...(task?.mode === 'reauthorize' ? { operationId: task.id, outcome: 'valid', platform: { key: definition.key, url: definition.url, origins: definition.origins }, packageVersion: runtime.version } : {}),
           url: currentUrl,
           identity,
           cookies: cookies.map(c => ({
@@ -1778,7 +1774,7 @@ function registerIpc () {
         }
       }
 
-      const captureAccountId = payload?.websiteAccountId || payload?.accountId
+      const captureAccountId = payload?.operationId || payload?.websiteAccountId || payload?.accountId
       if (tab.dataDir && captureAccountId && Array.isArray(payload?.cookies) && payload.cookies.length > 0) {
         try {
           await fs.writeFile(path.join(tab.dataDir, 'local-session-capture.json'), JSON.stringify({ operationId: captureAccountId }), { encoding: 'utf8', mode: 0o600 })

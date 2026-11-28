@@ -46,7 +46,7 @@ test('授权未选择环境时：不创建环境、不使用伪造指纹，使�
 
   const owner = { getURL: () => 'http://127.0.0.1:8088/#accounts' }
   const input = {
-    task: { id: 'auth-task-no-env', mode: 'authorize', platformKey: 'douyin' },
+    task: { id: 'auth-task-no-env', mode: 'reauthorize', platformKey: 'douyin', accountId: 'original-account', expectedUserId: '123456' },
     scope: 'workspace-1',
     resourceId: ''
   }
@@ -55,6 +55,10 @@ test('授权未选择环境时：不创建环境、不使用伪造指纹，使�
   assert.equal(result.tabId, 'ordinary-managed-tab-1')
   assert.equal(result.environmentId, null)
   assert.equal(ordinaryOpened.options.kind, 'managed')
+  assert.equal(ordinaryOpened.options.authType, 'platform')
+  assert.equal(ordinaryOpened.options.authConfig.accountId, input.task.accountId)
+  assert.equal(ordinaryOpened.options.authConfig.expectedUserId, input.task.expectedUserId)
+  assert.deepEqual([...ordinaryOpened.options.capabilities], [])
   assert.equal(environmentOpened, null)
   assert.equal(repository.list().length, 0, '未选环境时不应在环境仓储中生成持久环境')
 })

@@ -11,9 +11,11 @@ function fixture (currentIdentity = '123456', platformKey = 'wechat') {
   let queries = 0
   const bilibili = platformKey === 'bilibili'
   const x = platformKey === 'x'
-  const origin = x ? 'https://x.com' : bilibili ? 'https://member.bilibili.com' : 'https://mp.weixin.qq.com'
-  const loginPath = x ? '/home' : bilibili ? '/platform/home' : '/cgi-bin/home?token=654321'
-  const cookieDomain = x ? '.x.com' : bilibili ? '.bilibili.com' : '.weixin.qq.com'
+  const douyin = platformKey === 'douyin'
+  const origin = x ? 'https://x.com' : bilibili ? 'https://member.bilibili.com' : douyin ? 'https://creator.douyin.com' : 'https://mp.weixin.qq.com'
+  const loginPath = x ? '/home' : bilibili ? '/platform/home' : douyin ? '/creator-micro/home' : '/cgi-bin/home?token=654321'
+  const cookieDomain = x ? '.x.com' : bilibili ? '.bilibili.com' : douyin ? '.douyin.com' : '.weixin.qq.com'
+  const storageKeys = douyin ? ['security-sdk/s_sdk_cert_key', 'security-sdk/s_sdk_sign_data_key/web_protect'] : []
   const tab = { id: 'test-tab', authType: 'platform', authConfig: { accountId: 'test-account', platformKey, expectedUserId: '123456', detectedIdentity: { platformUserId: '123456', name: '旧资料', avatar: '' } } }
   const contents = {
     isDestroyed: () => false, getURL: () => origin + loginPath,
@@ -25,14 +27,14 @@ function fixture (currentIdentity = '123456', platformKey = 'wechat') {
     URL, ProfileValidationError, path, process, sessionObserver: null,
     tabBrowser: { getTab: () => tab, notify () {} },
     platformRuntime: {
-      load: async () => ({ runtime: { catalog: [{ key: platformKey, origins: [origin], storageKeys: [], ...(bilibili || x ? { accountInfo: true } : { documentPaths: ['/cgi-bin/home'], identityRequest: '/cgi-bin/loginpage?url=%2Fcgi-bin%2Fhome' }) }] }, rpa: { identity: () => currentIdentity ? { platformUserId: currentIdentity, name: '最新资料', avatar: '' } : null } }),
+      load: async () => ({ runtime: { catalog: [{ key: platformKey, url: origin, origins: [origin], storageKeys, requiredStorageKeys: storageKeys, ...(bilibili || x || douyin ? { accountInfo: true } : { documentPaths: ['/cgi-bin/home'], identityRequest: '/cgi-bin/loginpage?url=%2Fcgi-bin%2Fhome' }) }] }, rpa: { identity: () => currentIdentity ? { platformUserId: currentIdentity, name: '最新资料', avatar: '' } : null } }),
       getAccountInfo: async input => { queries++; assert.equal(input.platformKey, platformKey); assert.equal(input.contents, contents); return currentIdentity ? { ok: true, identity: { platformUserId: currentIdentity, name: x ? '最新 X 资料' : '最新哔哩资料', avatar: '' } } : { ok: false, error: '平台登录已失效，请重新授权。' } }
     },
     dashboardView: { webContents: { isDestroyed: () => false, send: (channel, payload) => messages.push({ channel, payload }) } }, dashboardWindow: null
   }
   const source = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8')
   vm.runInNewContext(source.slice(source.indexOf('  async function saveTabAuth ('), source.indexOf("  handle('tabs:save-auth',")), sandbox)
-  return { save: sandbox.saveTabAuth, messages, tab, contents, queries: () => queries }
+  return { save: sandbox.saveTabAuth, messages, tab, contents, storageKeys, queries: () => queries }
 }
 
 test('已有账号保存前重新核验身份，筛选来源并返回最新资料', async () => {
@@ -92,6 +94,29 @@ test('X 已授权标签自动保存只推送当前 UID 匹配的会话', async (
   assert.equal(missingSession, null)
   assert.equal(switched.messages.length, 0)
   assert.equal(expired.messages.length, 0)
+})
+
+test('手动保存抖音重新授权时要求原 UID 和完整会话，并回传同一个授权操作', async () => {
+  for (const id of ['123456', '654321']) {
+    const state = fixture(id, 'douyin')
+    state.tab.authConfig = { accountId: 'test-account', task: { id: 'test-reauthorize', mode: 'reauthorize', platformKey: 'douyin', expectedUserId: '123456' } }
+    assert.equal(await state.save('test-tab'), null)
+    state.contents.executeJavaScript = async () => ({})
+    if (id === '123456') await assert.rejects(state.save('test-tab', true), /会话尚未准备完整/)
+    state.contents.executeJavaScript = async () => Object.fromEntries(state.storageKeys.map(key => [key, 'test-only']))
+    if (id !== '123456') {
+      await assert.rejects(state.save('test-tab', true), /账号不一致/)
+      assert.equal(state.messages.length, 0)
+      continue
+    }
+    const result = await state.save('test-tab', true)
+    assert.equal(result.data.type, 'platform')
+    assert.equal(result.data.accountId, 'test-account')
+    assert.equal(result.data.operationId, 'test-reauthorize')
+    assert.equal(result.data.platform.key, 'douyin')
+    assert.equal(result.data.outcome, 'valid')
+    assert.equal(state.messages.length, 1)
+  }
 })
 
 test('未绑定环境的第三方账号标签加载零痕迹守护脚本且不携带私有契约或桌面桥接', async () => {
