@@ -23,6 +23,8 @@
     "profiles",
     "renderer",
     "platform-automation",
+    "media-hub/ffmpeg-provider.js",
+    "media-hub/lyric-video.js",
     "*.js",
     "*.html",
     "*.css",

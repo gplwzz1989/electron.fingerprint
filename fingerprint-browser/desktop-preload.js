@@ -97,6 +97,7 @@ contextBridge.exposeInMainWorld('desktopBridge', {
   submitMediaPublish: input => ipcRenderer.invoke('media-publish:submit', input),
   queryMediaPublishOptions: input => ipcRenderer.invoke('media-publish:options', input),
   generateDoubao: input => ipcRenderer.invoke('ai-create:generate', input),
+  renderLyricVideo: input => ipcRenderer.invoke('media:render-lyric-video', input),
   generateChatGPT: input => ipcRenderer.invoke('ai-create:generate-chatgpt', input),
   generateChatGPTImage: input => ipcRenderer.invoke('ai-create:generate-chatgpt-image', input),
   readDoubaoArticle: input => ipcRenderer.invoke('ai-create:read-article', input),

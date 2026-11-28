@@ -120,6 +120,7 @@ class MediaPublishWorker {
               prompt: input.prompt,
               timeoutMs: 600000,
               ...(!isChatGPT && input.artifactId ? { artifactId: input.artifactId } : {}),
+              ...(!isChatGPT && input.kind === 'image' && input.ratio ? { ratio: input.ratio } : {}),
               ...(isChatGPT && typeof input.userAgent === 'string' && input.userAgent.trim() ? { userAgent: input.userAgent.trim() } : {}),
               ...(input.stream ? { stream: true } : {})
             })

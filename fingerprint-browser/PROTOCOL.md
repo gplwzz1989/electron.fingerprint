@@ -61,13 +61,14 @@
 | --- | --- |
 | `mediaPublishCapabilities({contentType?,platformKey?,context?})` | 返回包内能力、clientId、当前包与更新状态 |
 | `submitMediaPublish({protocol:'client-media/1',requestId,items:[{dispatchId,task}]})` | 接收 SaaS 服务端组装的完整 `PublishTaskV1`，转交包的 submitPublish |
-| `generateDoubao({requestId,envelope,kind,prompt,stream?})` | 固定首页使用账户启动接口签发的一次性加密信封调用豆包创作。桌面解封后仅向独立能力进程传入豆包 Cookie；`stream: true` 时通过 `onDoubaoEvent(listener)` 推送生成事件，最终仍返回完整结果。 |
+| `generateDoubao({requestId,envelope,kind,prompt,stream?,ratio?})` | 固定首页使用账户启动接口签发的一次性加密信封调用豆包创作。桌面解封后仅向独立能力进程传入豆包 Cookie；`stream: true` 时通过 `onDoubaoEvent(listener)` 推送生成事件，最终仍返回完整结果。生图可传画面比例 `ratio`。 |
 | `importWordDocument({bytes})` | 仅固定首页向已校验的 Node 能力进程提交用户选择的 `.docx` 字节（上限 30 MB）。客户端不接受任意路径；包内解析正文及图片，不需要平台 Cookie 或网络。 |
 | `readDoubaoArticle({requestId,envelope,artifactId})` | 固定首页复用账号加密信封读取既有写作附件。独立能力包完成授权、Word 导出和解析；返回 `complete:true` 的全文、HTML 与嵌入图片，不重新创作。 |
 | `deleteDoubaoConversation({requestId,envelope,conversationId})` | 固定首页使用新的一次性加密信封，删除本次创作刚新建的豆包会话。桌面仅向独立能力进程传入豆包 Cookie 和单个会话编号，能力包按官方接口删除（`delete_all` 恒为 false），不触碰历史会话。信封一次性消费，需重新走 `prepareLaunch` 与账户启动接口获取。 |
 | `onDoubaoEvent(listener)` | 监听固定首页豆包流式生成事件，返回取消监听函数。 |
 | `readDoubaoMedia({url})` | 客户端校验豆包媒体 CDN 来源后读取图片或音乐字节，供页面通过 Blob 下载到本地。 |
 | `readDoubaoImage({url})` | 固定首页读取豆包生成图片，桌面校验 CDN 来源及媒体类型，并限制为 20 MB。SaaS 通过既有发布素材接口保存。 |
+| `renderLyricVideo({audioPath,durationMs,scenes,captions})` | 仅固定首页可调用，运行时声明 `media-lyric-video-v1`。传入已登记为本机可读、位于素材目录的音轨与配图，时间单位为毫秒。首版 `scenes` 接收一项 `{imagePath,startMs,endMs}`，覆盖整段音轨。每条字幕使用 `{text,startMs,endMs}`。成功返回本机路径、预览地址、文件摘要和视频元数据，供 SaaS 登记素材。 |
 | `queryMediaPublishOptions(input)` | 转交标准辅助查询，context 由 SaaS 服务端按权限提供 |
 | `readMediaPublish({jobIds?,taskIds?,afterSequence?})` | 按已登记的调用来源与任务映射补读快照和事件，至少提供一种标识 |
 | `cancelMediaPublish({jobId,reason?})` | 转交原执行任务的取消请求 |

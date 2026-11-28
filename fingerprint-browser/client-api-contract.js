@@ -8,6 +8,7 @@ const browserApi = {
   toggleXPanel: 'x-grok:toggle-panel', getXStatus: 'x-grok:status', toggleX: 'x-grok:toggle', updateXConfig: 'x-grok:update-config', requestLocalApi: 'automation:request'
 }
 const desktopBridge = {
+  renderLyricVideo: 'media:render-lyric-video',
   allowLocalMedia: 'media-publish:allow-local-media', importWordDocument: 'media-publish:import-word',
   mediaPublishCapabilities: 'media-publish:capabilities', submitMediaPublish: 'media-publish:submit', queryMediaPublishOptions: 'media-publish:options', readMediaPublish: 'media-publish:read', cancelMediaPublish: 'media-publish:cancel', resumeMediaPublish: 'media-publish:resume', generateDoubao: 'ai-create:generate', generateChatGPT: 'ai-create:generate-chatgpt', generateChatGPTImage: 'ai-create:generate-chatgpt-image', readDoubaoArticle: 'ai-create:read-article', deleteDoubaoConversation: 'ai-create:delete-conversation', deleteChatGPTConversation: 'ai-create:delete-chatgpt-conversation', readDoubaoImage: 'ai-create:image', readDoubaoMedia: 'ai-create:media', downloadDoubaoMedia: 'ai-create:download-media', downloadOnlineResource: 'media:download-online-resource',
   platformStatus: 'platform:status', startPlatformTask: 'platform:start', pollPlatformTask: 'platform:poll', cancelPlatformTask: 'platform:cancel',

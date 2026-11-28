@@ -3,7 +3,8 @@ const fs = require('node:fs/promises')
 const { randomUUID } = require('node:crypto')
 const { app, BrowserWindow, WebContentsView, Menu, dialog, ipcMain, shell, safeStorage, screen, webContents, session, protocol, net } = require('electron/main')
 const { pathToFileURL } = require('node:url')
-const { findCachedImage, sanitizeMediaFileName } = require('./media-asset-cache')
+const { findCachedMedia, sanitizeMediaFileName } = require('./media-asset-cache')
+const { renderLyricVideo, LyricVideoError } = require('./media-hub/lyric-video')
 const { localMediaResponse } = require('./local-media-response')
 const { TabCapabilities } = require('./tab-capabilities')
 const { bridgeArguments } = require('./client-api-contract')
@@ -453,6 +454,7 @@ async function installClientUpdate () {
 
 function registerIpc () {
   const channels = new WeakMap()
+  let lyricVideoInProgress = false
   const handle = (channel, listener) => ipcMain.handle(channel, async (event, ...args) => {
     channels.set(event, channel)
     try { assertTrusted(event); return await listener(event, ...args) } catch (error) { return { ok: false, error: error instanceof ProfileValidationError || error instanceof MediaClientError ? error.message : '客户端操作未完成，请重试。', ...(error instanceof MediaClientError ? { code: error.code, retryable: false } : {}) } }
@@ -552,7 +554,35 @@ function registerIpc () {
     return await mediaPublishHost.parseWord({ bytes: input.bytes })
   })
   handle('application:runtime', async event => {
-    try { assertTrusted(event); return { ok: true, platform: process.platform, chromiumVersion: process.versions.chrome, environment: clientConfig.environment, protocolVersion: 1, appName: clientConfig.appName, capabilities: mediaPublishHost?.available ? ['media-publish-v1', 'media-publish-options-v1', 'media-publish-video-input-v1', 'media-publish-local-file-v1', 'media-publish-article-v1'] : [] } } catch { return { ok: false, error: '当前页面无权访问本机能力。' } }
+    try { assertTrusted(event); return { ok: true, platform: process.platform, chromiumVersion: process.versions.chrome, environment: clientConfig.environment, protocolVersion: 1, appName: clientConfig.appName, capabilities: ['media-lyric-video-v1', ...(mediaPublishHost?.available ? ['media-publish-v1', 'media-publish-options-v1', 'media-publish-video-input-v1', 'media-publish-local-file-v1', 'media-publish-article-v1'] : [])] } } catch { return { ok: false, error: '当前页面无权访问本机能力。' } }
+  })
+  handle('media:render-lyric-video', async (event, input) => {
+    if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以导出歌词视频。')
+    if (lyricVideoInProgress) throw new MediaClientError('BUSY', '正在导出另一个歌词视频，请稍后重试。')
+    const sender = event.sender
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    const cancelNavigation = details => { if (details.isMainFrame && !details.isSameDocument) cancel() }
+    sender.once('destroyed', cancel)
+    sender.on('did-start-navigation', cancelNavigation)
+    lyricVideoInProgress = true
+    try {
+      const userDataDir = app.getPath('userData')
+      const data = await renderLyricVideo({
+        input, userDataDir, directory: path.join(userDataDir, 'media-assets'), appRoot: __dirname,
+        isAllowed: filePath => mediaPublishHost?.isTrustedLocalFile(filePath),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60 * 1000)])
+      })
+      mediaPublishHost?.allowLocalFile(data.localPath)
+      return { ok: true, data: { ...data, url: `local-media://local/?path=${encodeURIComponent(data.localPath)}` } }
+    } catch (error) {
+      const message = error instanceof LyricVideoError ? error.message : '视频导出未完成，请检查本地文件和磁盘空间后重试。'
+      throw new MediaClientError('RENDER_FAILED', message)
+    } finally {
+      lyricVideoInProgress = false
+      sender.removeListener('destroyed', cancel)
+      sender.removeListener('did-start-navigation', cancelNavigation)
+    }
   })
   handle('system:get-runtime', async (event, req) => {
     try {
@@ -1102,7 +1132,8 @@ function registerIpc () {
     } else if (!['text', 'image', 'music'].includes(input?.kind) || typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 10000) throw new MediaClientError('INVALID_INPUT', '请输入一万字以内的创作要求。')
     const { profile } = encryptedLaunchRequests.consume(event.sender, input)
     const { cookie } = extractAiAccountContext(profile, AI_ACCOUNT_RULES.doubao)
-    return await mediaPublishHost.generateAi({ kind: readArticle ? 'article' : input.kind, prompt: readArticle ? '' : input.prompt, ...(readArticle ? { artifactId: input.artifactId } : {}), cookie, stream: input.stream === true }, progress => { if (!event.sender.isDestroyed()) event.sender.send('ai-create:event', progress) })
+    const ratio = !readArticle && input.kind === 'image' && typeof input.ratio === 'string' && input.ratio.length <= 8 ? input.ratio : undefined
+    return await mediaPublishHost.generateAi({ kind: readArticle ? 'article' : input.kind, prompt: readArticle ? '' : input.prompt, ...(readArticle ? { artifactId: input.artifactId } : {}), ...(ratio ? { ratio } : {}), cookie, stream: input.stream === true }, progress => { if (!event.sender.isDestroyed()) event.sender.send('ai-create:event', progress) })
   }
   handle('ai-create:image', async (event, input) => {
     if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以导入创作图片。')
@@ -1192,8 +1223,8 @@ function registerIpc () {
     try {
       const directory = path.join(app.getPath('userData'), 'media-assets')
       if (input?.cacheOnly === true) {
-        const cached = await findCachedImage(directory, input)
-        if (!cached) return { ok: false, error: '未找到匹配的本地图片。' }
+        const cached = await findCachedMedia(directory, input)
+        if (!cached) return { ok: false, error: '未找到匹配的本地素材。' }
         mediaPublishHost?.allowLocalFile(cached.localPath)
         return { ok: true, data: { ...cached, url: `local-media://local/?path=${encodeURIComponent(cached.localPath)}` } }
       }

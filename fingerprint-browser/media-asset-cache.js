@@ -5,21 +5,21 @@ const { lstat, readdir } = require('node:fs/promises')
 const { createHash } = require('node:crypto')
 const path = require('node:path')
 
-const imageExtensions = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' }
+const mediaExtensions = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'video/mp4': 'mp4' }
 const pendingListings = new Map()
 
 function sanitizeMediaFileName (name) {
   return (typeof name === 'string' ? name : '').replace(/[\x00-\x1f<>:"/\\|?*]/g, '_').trim()
 }
 
-function listCachedImagesBySize (directory) {
+function listCachedMediaBySize (directory) {
   const current = pendingListings.get(directory)
   if (current) return current
   const listing = (async () => {
     const bySize = new Map()
     const entries = await readdir(directory, { withFileTypes: true }).catch(() => [])
     for (const entry of entries) {
-      if (!entry.isFile() || !/\.(jpe?g|png|webp|gif)$/i.test(entry.name)) continue
+      if (!entry.isFile() || entry.name.startsWith('.') || !/\.(jpe?g|png|webp|gif|mp4)$/i.test(entry.name)) continue
       const stat = await lstat(path.join(directory, entry.name)).catch(() => null)
       if (!stat?.isFile()) continue
       if (!bySize.has(stat.size)) bySize.set(stat.size, [])
@@ -45,11 +45,12 @@ async function matchesFile (localPath, size, expectedHash) {
   }
 }
 
-async function findCachedImage (directory, input) {
-  const extension = imageExtensions[input.mimeType]
+async function findCachedMedia (directory, input) {
+  const extension = mediaExtensions[input.mimeType]
   const expectedHash = typeof input.sha256 === 'string' ? input.sha256.toLowerCase() : ''
   const size = input.byteLength
-  if (typeof extension !== 'string' || !/^[a-f0-9]{64}$/.test(expectedHash) || !Number.isSafeInteger(size) || size <= 0 || size > 100 * 1024 * 1024) return null
+  const maxSize = (extension === 'mp4' ? 2048 : 100) * 1024 * 1024
+  if (typeof extension !== 'string' || !/^[a-f0-9]{64}$/.test(expectedHash) || !Number.isSafeInteger(size) || size <= 0 || size > maxSize) return null
 
   let fileName = sanitizeMediaFileName(input.filename)
   if (!fileName || fileName === '.' || fileName === '..') return null
@@ -57,11 +58,11 @@ async function findCachedImage (directory, input) {
   const toResult = name => ({ localPath: path.join(directory, name), fileName: name, byteLength: size, mimeType: input.mimeType, cached: true })
   if (await matchesFile(path.join(directory, fileName), size, expectedHash)) return toResult(fileName)
 
-  const bySize = await listCachedImagesBySize(directory)
+  const bySize = await listCachedMediaBySize(directory)
   for (const candidate of bySize.get(size) ?? []) {
-    if (candidate !== fileName && await matchesFile(path.join(directory, candidate), size, expectedHash)) return toResult(candidate)
+    if (candidate !== fileName && (extension !== 'mp4' || /\.mp4$/i.test(candidate)) && await matchesFile(path.join(directory, candidate), size, expectedHash)) return toResult(candidate)
   }
   return null
 }
 
-module.exports = { findCachedImage, sanitizeMediaFileName }
+module.exports = { findCachedMedia, findCachedImage: findCachedMedia, sanitizeMediaFileName }

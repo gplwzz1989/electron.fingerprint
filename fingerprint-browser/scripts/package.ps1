@@ -195,6 +195,11 @@ try {
   foreach ($directory in @('assets', 'platform-automation')) {
     Copy-Item -LiteralPath (Join-Path $projectRoot $directory) -Destination $application -Recurse -Force
   }
+  $mediaHub = Join-Path $application 'media-hub'
+  New-Item -ItemType Directory -Path $mediaHub -Force | Out-Null
+  foreach ($file in @('ffmpeg-provider.js', 'lyric-video.js')) {
+    Copy-Item -LiteralPath (Join-Path $projectRoot "media-hub/$file") -Destination $mediaHub -Force
+  }
   New-Item -ItemType Directory -Path (Join-Path $application 'renderer') -Force | Out-Null
   foreach ($file in @('x-grok-panel.html','x-grok-panel.js','x-grok-panel-preload.js','automation-panel.css')) {
     Copy-Item -LiteralPath (Join-Path $projectRoot "renderer/$file") -Destination (Join-Path $application 'renderer') -Force
