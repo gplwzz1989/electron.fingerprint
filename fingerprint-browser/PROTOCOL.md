@@ -68,7 +68,8 @@
 | `onDoubaoEvent(listener)` | 监听固定首页豆包流式生成事件，返回取消监听函数。 |
 | `readDoubaoMedia({url})` | 客户端校验豆包媒体 CDN 来源后读取图片或音乐字节，供页面通过 Blob 下载到本地。 |
 | `readDoubaoImage({url})` | 固定首页读取豆包生成图片，桌面校验 CDN 来源及媒体类型，并限制为 20 MB。SaaS 通过既有发布素材接口保存。 |
-| `renderLyricVideo({audioPath,durationMs,scenes,captions})` | 仅固定首页可调用，运行时声明 `media-lyric-video-v1`。传入已登记为本机可读、位于素材目录的音轨与配图，时间单位为毫秒。首版 `scenes` 接收一项 `{imagePath,startMs,endMs}`，覆盖整段音轨。每条字幕使用 `{text,startMs,endMs}`。成功返回本机路径、预览地址、文件摘要和视频元数据，供 SaaS 登记素材。 |
+| `renderLyricVideo({audioPath,durationMs,scenes,captions})` | 仅固定首页可调用，运行时声明 `media-lyric-video-v1`。传入已登记为本机可读、位于素材目录的音轨与配图，时间单位为毫秒。`scenes` 中每项为 `{imagePath,startMs,endMs}`，整个画面轨从零连续覆盖音轨。声明 `media-lyric-storyboard-v1` 的客户端支持 1 至 32 段，每段至少占一个视频帧；旧客户端接收一段。每条字幕使用 `{text,startMs,endMs}`。成功返回本机路径、预览地址、文件摘要和视频元数据，供 SaaS 登记素材。 |
+| `renderLyricVideo` 的可选参数 `captionLayer` | 运行时声明 `media-lyric-style-v1` 时，固定首页可传入 `{position,frames:[{startMs,png}]}`。字幕帧从零毫秒开始严格递增，空档使用透明帧。底部横排使用 972×424 像素，左右竖排使用 440×1728 像素，距对应画面边缘 5%。客户端校验时间、PNG 尺寸和总字节数后合成。省略此参数时沿用文字字幕协议。 |
 | `queryMediaPublishOptions(input)` | 转交标准辅助查询，context 由 SaaS 服务端按权限提供 |
 | `readMediaPublish({jobIds?,taskIds?,afterSequence?})` | 按已登记的调用来源与任务映射补读快照和事件，至少提供一种标识 |
 | `cancelMediaPublish({jobId,reason?})` | 转交原执行任务的取消请求 |

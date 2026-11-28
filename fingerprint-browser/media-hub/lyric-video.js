@@ -16,6 +16,38 @@ const audioFormats = 'mov,mp3,aac,wav,ogg,matroska,webm,flac'
 
 class LyricVideoError extends Error {}
 
+async function writeCaptionLayer (layer, durationMs, root, id, temporaryFiles) {
+  if (!['bottom', 'left', 'right'].includes(layer?.position) || !Array.isArray(layer.frames) ||
+      !layer.frames.length || layer.frames.length > 2001 || layer.frames[0]?.startMs !== 0) {
+    throw new LyricVideoError('字幕排版数据无效，请重新打开制作页面。')
+  }
+  const horizontal = layer.position === 'bottom'
+  const signature = Buffer.from('89504e470d0a1a0a', 'hex')
+  const playlist = ['ffconcat version 1.0']
+  let total = 0
+  for (const [index, frame] of layer.frames.entries()) {
+    const end = index + 1 < layer.frames.length ? layer.frames[index + 1]?.startMs : durationMs
+    if (!Number.isSafeInteger(frame?.startMs) || !Number.isSafeInteger(end) || frame.startMs < 0 ||
+        end <= frame.startMs || end > durationMs || !(frame.png instanceof Uint8Array) || frame.png.length < 33) {
+      throw new LyricVideoError('字幕时间或图像无效。')
+    }
+    total += frame.png.length
+    const png = Buffer.from(frame.png.buffer, frame.png.byteOffset, frame.png.byteLength)
+    if (total > 64 * 1024 * 1024 || !signature.equals(png.subarray(0, 8)) ||
+        png.toString('ascii', 12, 16) !== 'IHDR' || png.readUInt32BE(16) !== (horizontal ? 972 : 440) ||
+        png.readUInt32BE(20) !== (horizontal ? 424 : 1728)) throw new LyricVideoError('字幕图像尺寸或大小无效。')
+    const name = `lyric-${id}-${index}.png`
+    const file = path.join(root, name)
+    temporaryFiles.push(file)
+    await writeFile(file, png, { flag: 'wx' })
+    playlist.push(`file '${name}'`, `duration ${(end - frame.startMs) / 1000}`)
+  }
+  const manifest = path.join(root, `lyric-${id}.ffconcat`)
+  temporaryFiles.push(manifest)
+  await writeFile(manifest, playlist.join('\n') + '\n', { flag: 'wx' })
+  return { manifest, x: layer.position === 'right' ? 586 : 54, y: horizontal ? 1400 : 96 }
+}
+
 function assTime (ms) {
   const total = Math.round(ms / 10)
   return [Math.floor(total / 360000), Math.floor(total / 6000) % 60, Math.floor(total / 100) % 60]
@@ -55,9 +87,9 @@ ${events.join('\n')}
 
 async function renderLyricVideo ({ input, directory, appRoot, userDataDir, isAllowed, signal }) {
   if (!Number.isSafeInteger(input?.durationMs) || input.durationMs <= 0 || input.durationMs > maxDurationMs ||
-      !Array.isArray(input.scenes) || input.scenes.length !== 1 ||
-      input.scenes[0]?.startMs !== 0 || input.scenes[0].endMs !== input.durationMs) {
-    throw new LyricVideoError('请选择一张配图和不超过 30 分钟的有效音轨。')
+      !Array.isArray(input.scenes) || !input.scenes.length || input.scenes.length > 32 ||
+      input.scenes.at(-1)?.endMs !== input.durationMs) {
+    throw new LyricVideoError('请选择有效的画面和不超过 30 分钟的音轨。')
   }
   const root = await realpath(directory)
   const resolveAsset = async (filePath, maxSize) => {
@@ -71,10 +103,23 @@ async function renderLyricVideo ({ input, directory, appRoot, userDataDir, isAll
     }
     return actual
   }
-  const image = await resolveAsset(input.scenes[0].imagePath, 25 * 1024 * 1024)
+  const imageInputs = [], pictureFilters = []
+  let previousEnd = 0
+  const framesAt = ms => Math.ceil(ms / 40)
+  for (const [i, scene] of input.scenes.entries()) {
+    if (!scene || scene.startMs !== previousEnd || !Number.isSafeInteger(scene.endMs) || scene.endMs <= previousEnd ||
+        scene.endMs > input.durationMs || framesAt(scene.endMs) === framesAt(previousEnd)) {
+      throw new LyricVideoError('分镜时间必须连续并覆盖整首歌曲。')
+    }
+    const image = await resolveAsset(scene.imagePath, 25 * 1024 * 1024)
+    const format = imageFormats[path.extname(image).toLowerCase()]
+    if (!format) throw new LyricVideoError('配图格式不受支持。')
+    imageInputs.push('-threads', '1', '-protocol_whitelist', 'file', '-f', format, '-i', image)
+    const frames = framesAt(scene.endMs) - framesAt(previousEnd)
+    pictureFilters.push(`[${i}:v]trim=end_frame=1,scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,format=yuv420p,loop=loop=-1:size=1:start=0,settb=1/25,setpts=N,fps=25,trim=end_frame=${frames}[s${i}]`)
+    previousEnd = scene.endMs
+  }
   const audio = await resolveAsset(input.audioPath, 100 * 1024 * 1024)
-  const imageFormat = imageFormats[path.extname(image).toLowerCase()]
-  if (!imageFormat) throw new LyricVideoError('配图格式不受支持。')
   const subtitles = createSubtitles(input.captions, input.durationMs)
   const ffmpeg = await ensureFfmpegBinary({ appRoot, userDataDir })
   if (!ffmpeg) throw new LyricVideoError('无法准备视频导出组件，请检查网络后重试。')
@@ -85,17 +130,24 @@ async function renderLyricVideo ({ input, directory, appRoot, userDataDir, isAll
   const subtitlePath = path.join(root, subtitleName)
   const temporaryPath = path.join(root, temporaryName)
   const localPath = path.join(root, `${id}.mp4`)
+  const temporaryFiles = []
   try {
-    if (input.captions.length) await writeFile(subtitlePath, subtitles, { flag: 'wx', encoding: 'utf8' })
-    const filter = `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,tpad=stop_mode=clone:stop_duration=${input.durationMs / 1000}` +
-      (input.captions.length ? `,ass=${subtitleName}` : '')
+    const layer = input.captionLayer ? await writeCaptionLayer(input.captionLayer, input.durationMs, root, id, temporaryFiles) : undefined
+    if (!layer && input.captions.length) await writeFile(subtitlePath, subtitles, { flag: 'wx', encoding: 'utf8' })
+    const audioIndex = input.scenes.length
+    const tracks = input.scenes.map((_, i) => `[s${i}]`).join('')
+    const graph = [...pictureFilters, `${tracks}concat=n=${audioIndex}:v=1:a=0[bg]`]
+    if (layer) graph.push(`[bg][${audioIndex + 1}:v]overlay=x=${layer.x}:y=${layer.y}:eof_action=repeat[out]`)
+    else if (input.captions.length) graph.push(`[bg]ass=${subtitleName}[out]`)
     const renderedUs = await new Promise((resolve, reject) => {
       const child = spawn(ffmpeg, [
         '-hide_banner', '-loglevel', 'error', '-nostdin', '-progress', 'pipe:1',
-        '-protocol_whitelist', 'file', '-f', imageFormat, '-i', image,
+        ...imageInputs,
         '-protocol_whitelist', 'file', '-format_whitelist', audioFormats, '-i', audio,
-        '-map', '0:v:0', '-map', '1:a:0', '-map_metadata', '-1', '-map_chapters', '-1',
-        '-vf', filter, '-shortest', '-t', String(input.durationMs / 1000), '-r', '25',
+        ...(layer ? ['-protocol_whitelist', 'file', '-format_whitelist', 'concat,png_pipe,image2', '-f', 'concat', '-safe', '1', '-i', layer.manifest] : []),
+        '-filter_complex_threads', '2', '-filter_complex', graph.join(';'), '-map', layer || input.captions.length ? '[out]' : '[bg]',
+        '-map', `${audioIndex}:a:0`, '-map_metadata', '-1', '-map_chapters', '-1',
+        '-shortest', '-t', String(input.durationMs / 1000), '-r', '25',
         '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
         '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-n', temporaryName
       ], { cwd: root, windowsHide: true, signal, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -132,8 +184,9 @@ async function renderLyricVideo ({ input, directory, appRoot, userDataDir, isAll
       container: 'mp4', videoCodec: 'h264', audioCodec: 'aac'
     }
   } finally {
+    for (const file of temporaryFiles) await unlink(file).catch(() => {})
     await unlink(temporaryPath).catch(() => {})
-    if (input.captions.length) await unlink(subtitlePath).catch(() => {})
+    if (!input.captionLayer && input.captions.length) await unlink(subtitlePath).catch(() => {})
   }
 }
 

@@ -554,7 +554,7 @@ function registerIpc () {
     return await mediaPublishHost.parseWord({ bytes: input.bytes })
   })
   handle('application:runtime', async event => {
-    try { assertTrusted(event); return { ok: true, platform: process.platform, chromiumVersion: process.versions.chrome, environment: clientConfig.environment, protocolVersion: 1, appName: clientConfig.appName, capabilities: ['media-lyric-video-v1', ...(mediaPublishHost?.available ? ['media-publish-v1', 'media-publish-options-v1', 'media-publish-video-input-v1', 'media-publish-local-file-v1', 'media-publish-article-v1'] : [])] } } catch { return { ok: false, error: '当前页面无权访问本机能力。' } }
+    try { assertTrusted(event); return { ok: true, platform: process.platform, chromiumVersion: process.versions.chrome, environment: clientConfig.environment, protocolVersion: 1, appName: clientConfig.appName, capabilities: ['media-lyric-video-v1', 'media-lyric-style-v1', 'media-lyric-storyboard-v1', ...(mediaPublishHost?.available ? ['media-publish-v1', 'media-publish-options-v1', 'media-publish-video-input-v1', 'media-publish-local-file-v1', 'media-publish-article-v1'] : [])] } } catch { return { ok: false, error: '当前页面无权访问本机能力。' } }
   })
   handle('media:render-lyric-video', async (event, input) => {
     if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以导出歌词视频。')
