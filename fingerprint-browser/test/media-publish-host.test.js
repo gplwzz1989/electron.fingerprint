@@ -107,6 +107,11 @@ test('ChatGPT 图片生成与会话清理通过独立 Node Worker 执行，不�
     '  createMediaPlatform () {',
     '    return { getCapabilities () {}, submitPublish () {}, queryPublishOptions () {}, getPlatformIdentity () {}, getPublishState () {}, cancelPublish () {}, resumePublish () {}, checkPublishStatus () {}, async dispose () { return { ok: true } } }',
     '  },',
+    '  async *generateChatGPTText (input) {',
+    '    yield { type: "progress", message: "正在向 ChatGPT 发送文章创作请求…" }',
+    '    yield { type: "text-delta", delta: "# 标题\\n\\n正文", text: "# 标题\\n\\n正文" }',
+    '    yield { type: "complete", result: { platform: "chatgpt", kind: "text", conversation: { id: "11111111-2222-3333-4444-555555555555" }, text: "# 标题\\n\\n正文", replyText: "# 标题\\n\\n正文", artifacts: [], images: [], music: [] } }',
+    '  },',
     '  async *generateChatGPTImages (input) {',
     '    yield { type: "progress", message: "正在提交到 ChatGPT…" }',
     '    const img = { id: "file_123", mimeType: "image/png", width: 1024, height: 1024, base64: "iVBORw0KGgo=" }',
@@ -136,6 +141,14 @@ test('ChatGPT 图片生成与会话清理通过独立 Node Worker 执行，不�
     assert.equal(generated.data.images[0].url, 'data:image/png;base64,iVBORw0KGgo=')
     assert.equal(events.some(ev => ev.type === 'progress'), true)
     assert.equal(events.some(ev => ev.type === 'image' && ev.image?.url === 'data:image/png;base64,iVBORw0KGgo='), true)
+
+    const textEvents = []
+    const textGenerated = await runtime.generateAi({ platform: 'chatgpt', kind: 'text', cookie: 'oai-did=test; __Secure-next-auth.session-token=tok', prompt: '写一篇短文', userAgent: 'Mozilla/5.0', stream: true }, ev => textEvents.push(ev))
+    assert.equal(textGenerated.ok, true)
+    assert.equal(textGenerated.data.platform, 'chatgpt')
+    assert.equal(textGenerated.data.kind, 'text')
+    assert.equal(textGenerated.data.text, '# 标题\n\n正文')
+    assert.equal(textEvents.some(ev => ev.type === 'text-delta' && ev.text === '# 标题\n\n正文'), true)
 
     const deleted = await runtime.deleteChatGPTConversation({ cookie: 'oai-did=test', conversationId: '11111111-2222-3333-4444-555555555555', userAgent: 'Mozilla/5.0' })
     assert.deepEqual(deleted, { ok: true, data: { platform: 'chatgpt', conversationId: '11111111-2222-3333-4444-555555555555', deleted: true } })

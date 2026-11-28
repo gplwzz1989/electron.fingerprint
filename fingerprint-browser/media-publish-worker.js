@@ -18,6 +18,7 @@ class MediaPublishWorker {
           service
           initializing = false
           generators
+          chatGPTTextGenerator
           chatGPTImageGenerator
           wordParser
           conversationDeleter
@@ -36,12 +37,14 @@ class MediaPublishWorker {
     }
   }
 
-          formatChatGPTResult(raw         )                                                                                                                                                                                                                        {
+          formatChatGPTResult(raw         )                                                                                                                                                                                                                                                           {
     const record = (raw && typeof raw === 'object' ? raw : {})
     const images = Array.isArray(record.images) ? record.images.map(image => this.formatChatGPTImage(image)) : []
     return {
       platform: 'chatgpt',
-      text: '',
+      ...(typeof record.kind === 'string' ? { kind: record.kind } : {}),
+      text: typeof record.text === 'string' ? record.text : '',
+      ...(typeof record.replyText === 'string' ? { replyText: record.replyText } : {}),
       images,
       music: [],
       ...(record.conversation?.id ? { conversation: record.conversation } : {})
@@ -103,10 +106,13 @@ class MediaPublishWorker {
         const input = request.payload
         const isChatGPT = input?.platform === 'chatgpt'
         const generate = isChatGPT
-          ? (input.kind === 'image' ? this.chatGPTImageGenerator : undefined)
+          ? (input.kind === 'text' ? this.chatGPTTextGenerator : input.kind === 'image' ? this.chatGPTImageGenerator : undefined)
           : (this.generators && Object.hasOwn(this.generators, input.kind) ? this.generators[input.kind] : undefined)
         if (!generate) {
-          result = { ok: false, error: { message: isChatGPT ? '当前能力包尚未支持 ChatGPT 图片创作，请更新能力包。' : '当前能力包尚未支持豆包创作，请更新能力包。' } }
+          const unavailableMessage = isChatGPT
+            ? (input.kind === 'text' ? '当前能力包尚未支持 ChatGPT 文章创作，请更新能力包。' : input.kind === 'image' ? '当前能力包尚未支持 ChatGPT 图片创作，请更新能力包。' : 'ChatGPT 暂不支持该创作类型。')
+            : '当前能力包尚未支持豆包创作，请更新能力包。'
+          result = { ok: false, error: { message: unavailableMessage } }
         } else {
           try {
             const output = generate({
@@ -145,7 +151,9 @@ class MediaPublishWorker {
           } catch (error) {
             const known = error
             const expectedError = isChatGPT ? 'ChatGPTError' : 'DoubaoError'
-            const fallback = isChatGPT ? 'ChatGPT 图片生成失败，请检查账号登录状态、额度或创作要求。' : '豆包生成失败，请检查账号登录状态、额度或创作要求。'
+            const fallback = isChatGPT
+              ? (input.kind === 'text' ? 'ChatGPT 文章创作失败，请检查账号登录状态、额度或创作要求。' : 'ChatGPT 图片生成失败，请检查账号登录状态、额度或创作要求。')
+              : '豆包生成失败，请检查账号登录状态、额度或创作要求。'
             result = { ok: false, error: { message: known?.name === expectedError && typeof known.message === 'string' ? known.message : fallback } }
           }
         }
@@ -181,6 +189,7 @@ class MediaPublishWorker {
     const ai = loaded
     this.wordParser = (loaded                                                                     ).parseWordDocument
     this.conversationDeleter = ai.deleteDoubaoConversation
+    this.chatGPTTextGenerator = ai.generateChatGPTText
     this.chatGPTImageGenerator = ai.generateChatGPTImages
     this.chatGPTConversationDeleter = ai.deleteChatGPTConversation
     this.generators = { text: ai.generateDoubaoText, image: ai.generateDoubaoImages, music: ai.generateDoubaoMusic, article: ai.readDoubaoArticle }

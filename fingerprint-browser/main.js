@@ -1001,7 +1001,8 @@ function registerIpc () {
   })
   handle('application:prepare-launch', async (event, payload) => ({ ok: true, ...encryptedLaunchRequests.prepare(event.sender, payload) }))
   handle('ai-create:generate', (event, input) => executeAiRequest(event, input))
-  handle('ai-create:generate-chatgpt-image', (event, input) => executeChatGPTImageRequest(event, input))
+  handle('ai-create:generate-chatgpt', (event, input) => executeChatGPTRequest(event, input))
+  handle('ai-create:generate-chatgpt-image', (event, input) => executeChatGPTRequest(event, input))
   handle('ai-create:read-article', (event, input) => executeAiRequest(event, input, true))
   handle('ai-create:delete-conversation', (event, input) => executeDeleteConversation(event, input))
   handle('ai-create:delete-chatgpt-conversation', (event, input) => executeDeleteChatGPTConversation(event, input))
@@ -1077,14 +1078,15 @@ function registerIpc () {
     const { cookie, userAgent } = extractAiAccountContext(profile, AI_ACCOUNT_RULES.chatgpt)
     return await mediaPublishHost.deleteChatGPTConversation({ cookie, ...(userAgent ? { userAgent } : {}), conversationId: input.conversationId })
   }
-  async function executeChatGPTImageRequest (event, input) {
+  async function executeChatGPTRequest (event, input) {
     assertAiHomeSender(event)
-    if (input?.kind !== 'image' || typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 10000) throw new MediaClientError('INVALID_INPUT', '请输入一万字以内的图片创作要求。')
+    if (!['text', 'image'].includes(input?.kind)) throw new MediaClientError('INVALID_INPUT', 'ChatGPT 目前只支持文章和图片创作。')
+    if (typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 10000) throw new MediaClientError('INVALID_INPUT', '请输入一万字以内的 ChatGPT 创作要求。')
     const { profile } = encryptedLaunchRequests.consume(event.sender, input)
     const { cookie, userAgent } = extractAiAccountContext(profile, AI_ACCOUNT_RULES.chatgpt)
     return await mediaPublishHost.generateAi({
       platform: 'chatgpt',
-      kind: 'image',
+      kind: input.kind,
       prompt: input.prompt.trim(),
       cookie,
       ...(userAgent ? { userAgent } : {}),
