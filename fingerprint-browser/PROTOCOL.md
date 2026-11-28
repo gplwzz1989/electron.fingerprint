@@ -22,7 +22,7 @@
 | `requestLocalApi({path,method,body})` | 调用当前客户端本地接口，由主进程附加令牌 |
 | `observeSession({tabId,origins,paths?,documentPaths?,storageKeys?,publicKey,operationId})` | 仅固定首页可创建十五分钟内有效的会话观察；来源必须为 HTTPS |
 | `readSession({id,cursor?})` | 读取匹配响应、游标和存储字段名称，不返回 Cookie 或存储值 |
-| `captureSession({id})` | 将来源白名单内的 Cookie 和字段白名单内的存储值加密，返回 RSA-OAEP-SHA256/AES-256-GCM 信封 |
+| `captureSession({id})` | 将来源白名单内的 Cookie 和字段白名单内的存储值加密，返回 RSA-OAEP-SHA256/AES-256-GCM 信封；平台任务确认真实身份后统一随机等待 3～5 秒，再重新读取会话，取消或关闭观察时终止采集 |
 | `closeSession({id})` | 释放观察；仅创建观察的首页可以操作 |
 | `updateStatus()` / `checkUpdates()` / `installUpdate()` | 更新状态、检查及经用户确认安装 |
 | `onTabsChanged(callback)` / `onUpdateChanged(callback)` | 订阅状态，返回取消订阅函数 |
@@ -92,7 +92,9 @@ SaaS Web 将用户配置提交业务服务端。服务端校验用户、账号�
 
 授权会话采集由客户端内的 Platform/RPA 与主进程完成：主进程临时生成 RSA 密钥，观察器用公钥加密会话，主进程在本地解密并校验操作标识，再通过 `pollPlatformTask()` 将身份、Cookie、存储、平台描述及能力版本作为单次 JSAPI 结果返回固定首页。网页不在取消或登录失败时发送授权请求；只有客户端返回 `outcome: "valid"` 后，网页才通过 SaaS 业务 API 提交一次保存请求。服务端在该请求内重新校验用户权限、团队、环境、账号身份、会话结构及重复绑定，并在同一事务中写入 `auth_accounts` 与账号摘要。此链不创建授权任务或临时会话记录。客户端不解释团队权限或调用业务保存接口。完整契约见[客户端授权重构](../docs/客户端授权重构.md)。
 
-重新授权标签通过 `onAuthSaved` 回传手动采集结果时，额外携带 `operationId`、`outcome` 和 `platform`。固定首页校验事件与待处理操作的团队、平台和原账号一致，然后用同一操作标识和原账号修订号提交正式授权结果。自动采集和手动保存共用这次提交，只有服务端确认后关闭标签并提示成功。
+重新授权标签通过 `onAuthSaved` 回传手动采集结果时，额外携带 `operationId`、`outcome` 和 `platform`。固定首页校验事件与待处理操作的团队、平台和原账号一致，然后用同一操作标识和原账号修订号提交正式授权结果。自动采集和手动保存共用这次提交，只有服务端确认后关闭标签并提示成功。用户主动关闭仍在核验的标签时，异步任务返回 `status: "cancelled"`，旧版轮询接口返回 `done: true, cancelled: true`，固定首页静默清理待处理任务。
+
+抖音新授权与重新授权要求宿主提供 `session-publish-credentials-v1`。宿主在官方身份核验成功后打开能力包声明的凭据采集页，从加载完成起最多等待 10 秒。成功结果携带同一来源的完整发布凭据，超时结果不会提交会话。
 
 ## 加密启动中的可选会话恢复
 

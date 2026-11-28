@@ -64,6 +64,58 @@ test('取消发生在异步存储采集期间时，不返回已取消任务的�
   assert.equal(state.observer.jobs.size, 0)
 })
 
+test('按平台页面核验出的身份与原 UID 不同，客户端拒绝加密采集', async () => {
+  const state = fixture()
+  const { id } = await state.observer.open(state.owner, state.input)
+  try {
+    await assert.rejects(state.observer.capture(state.owner, { id, identity: { platformUserId: '654321' } }, {
+      mode: 'reauthorize', expectedUserId: '123456', platform: { key: 'douyin' }
+    }), { code: 'ACCOUNT_MISMATCH' })
+  } finally { await state.observer.close(state.owner, id) }
+})
+
+test('新授权和重新授权均从凭据页加载完成开始等待，超时不得返回授权结果', async () => {
+  for (const [mode, complete] of [['authorize', true], ['reauthorize', false]]) {
+    let loaded = false
+    const state = fixture([{ url: 'https://example.com/', executeJavaScript: async () => {
+      assert(loaded)
+      return complete ? { a: 'isolated-publish-key', b: 'isolated-publish-ticket' } : { a: 'isolated-publish-key' }
+    } }])
+    const { id } = await state.observer.open(state.owner, state.input)
+    const authorization = {
+      mode, expectedUserId: '123456', platform: { key: 'douyin', accountInfo: true, publishCredentialsTimeoutMs: 40 },
+      signal: new AbortController().signal,
+      openPublishCredentialsPage: async () => { await new Promise(resolve => setTimeout(resolve, 60)); loaded = true; return { ok: true } },
+      hasPublishCredentials: storage => Boolean(storage['https://example.com']?.b)
+    }
+    try {
+      const result = state.observer.capture(state.owner, { id, identity: { platformUserId: '123456' } }, authorization)
+      if (complete) assert((await result).ciphertext)
+      else await assert.rejects(result, { code: 'PUBLISH_CREDENTIALS_TIMEOUT' })
+    } finally { await state.observer.close(state.owner, id) }
+  }
+})
+
+test('等待发布凭据时取消会立即中止采集，即使网页读取仍未返回', async () => {
+  const controller = new AbortController()
+  let startReading
+  const reading = new Promise(resolve => { startReading = resolve })
+  const state = fixture([{ url: 'https://example.com/', executeJavaScript: () => {
+    startReading()
+    return new Promise(() => {})
+  } }])
+  const { id } = await state.observer.open(state.owner, state.input)
+  const capture = state.observer.capture(state.owner, { id, identity: { platformUserId: '123456' } }, {
+    mode: 'reauthorize', platform: { key: 'douyin', accountInfo: true, publishCredentialsTimeoutMs: 10000 }, signal: controller.signal,
+    openPublishCredentialsPage: async () => ({ ok: true }), hasPublishCredentials: () => false
+  })
+  try {
+    await reading
+    controller.abort()
+    await assert.rejects(capture, { name: 'AbortError' })
+  } finally { await state.observer.close(state.owner, id) }
+})
+
 test('首页文档导航清理监听，保留其他调试使用者的连接', async () => {
   const state = fixture(); const { id } = await state.observer.open(state.owner, state.input)
   const otherListener = () => {}; state.contents.debugger.on('message', otherListener)
@@ -200,6 +252,53 @@ test('账号查询仅在受信内部读取当前 Session Cookie，并沿用该 S
   await state.observer.close(state.owner, id)
   await assert.rejects(state.observer.accountSession(state.owner, { id }), /已结束/)
 })
+
+for (const delayMs of [3000, 5000]) {
+  test(`授权成功后等待 ${delayMs} 毫秒，再采集最新 Cookie 和本地存储`, async t => {
+    const state = fixture()
+    const { id } = await state.observer.open(state.owner, state.input)
+    let current = '等待前'; let reads = 0
+    state.contents.mainFrame.framesInSubtree = [{ url: 'https://example.com/', executeJavaScript: async () => { reads++; return { a: current } } }]
+    state.contents.session.cookies.get = async () => { reads++; return [{ name: 'session', value: current, domain: '.example.com' }] }
+    const random = t.mock.method(crypto, 'randomInt', (min, max) => { assert.equal(min, 3000); assert.equal(max, 5001); return delayMs })
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    try {
+      const capturing = state.observer.capture(state.owner, { id, identity: { platformUserId: 'test-only' } }, { platform: { accountInfo: true } })
+      t.mock.timers.tick(delayMs - 1)
+      await Promise.resolve()
+      assert.equal(reads, 0)
+      current = '等待后'
+      t.mock.timers.tick(1)
+      const envelope = await capturing
+      const key = crypto.privateDecrypt({ key: state.privateKey, oaepHash: 'sha256' }, Buffer.from(envelope.wrappedKey, 'base64'))
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(envelope.iv, 'base64'))
+      decipher.setAAD(Buffer.from(state.input.operationId)); decipher.setAuthTag(Buffer.from(envelope.tag, 'base64'))
+      const snapshot = JSON.parse(Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext, 'base64')), decipher.final()]).toString('utf8'))
+      assert.equal(snapshot.cookies[0].value, '等待后')
+      assert.equal(snapshot.storage['https://example.com'].a, '等待后')
+      assert.equal(random.mock.callCount(), 1)
+    } finally { await state.observer.close(state.owner, id) }
+  })
+}
+
+for (const cancel of ['关闭观察', '取消任务']) {
+  test(`随机延时期间${cancel}，不采集 Cookie 和本地存储`, async t => {
+    const state = fixture()
+    const { id } = await state.observer.open(state.owner, state.input)
+    const controller = new AbortController()
+    state.contents.mainFrame.framesInSubtree = [{ url: 'https://example.com/', executeJavaScript: async () => assert.fail('取消后不应读取本地存储') }]
+    state.contents.session.cookies.get = async () => assert.fail('取消后不应读取 Cookie')
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    try {
+      const capturing = state.observer.capture(state.owner, { id, identity: { platformUserId: 'test-only' } }, { platform: { accountInfo: true }, signal: controller.signal })
+      const rejected = assert.rejects(capturing)
+      if (cancel === '关闭观察') await state.observer.close(state.owner, id)
+      else controller.abort()
+      t.mock.timers.tick(5000)
+      await rejected
+    } finally { await state.observer.close(state.owner, id) }
+  })
+}
 
 test('Cookie 账号核验完成后采集不被平台无关页面资源长期阻塞', async () => {
   const state = fixture(); state.contents.isLoading = () => true

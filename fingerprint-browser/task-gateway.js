@@ -106,7 +106,7 @@ class TaskGateway {
       })
       .catch(async error => {
         this.runningControllers.delete(taskId)
-        const isCancelled = controller.signal.aborted
+        const isCancelled = controller.signal.aborted || (type === 'platform:authorize' && error?.code === 'AUTH_CANCELLED')
         const status = isCancelled ? 'cancelled' : 'failed'
         const errorMessage = error instanceof ProfileValidationError
           ? error.message

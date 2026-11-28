@@ -1,6 +1,7 @@
 const crypto = require('node:crypto')
 const fs = require('node:fs/promises')
 const path = require('node:path')
+const { setTimeout: delay } = require('node:timers/promises')
 const { ProfileValidationError } = require('./profile-store')
 
 // 仅供受信任能力包调用，网页桥接不返回明文 Cookie 或可执行的请求函数。
@@ -140,6 +141,21 @@ class SessionObserver {
   }
   async capture (owner, input, authorization = null) {
     const job = this.get(owner, input.id)
+    const invalid = input.outcome === 'invalid' && authorization?.mode === 'check' && authorization.expectedUserId
+    if (authorization && !invalid) {
+      if (!input.identity?.platformUserId) throw new ProfileValidationError('尚未取得平台真实身份，请等待登录完成。')
+      if (authorization.expectedUserId && input.identity.platformUserId !== authorization.expectedUserId) {
+        throw Object.assign(new Error('当前登录账号与原账号不一致，请使用原账号重新授权。'), { code: 'ACCOUNT_MISMATCH' })
+      }
+    }
+    if (authorization && !invalid) {
+      // 所有平台确认登录后随机等待 3～5 秒，再重新读取当前标签的 Cookie 和本地存储。
+      authorization.signal?.throwIfAborted()
+      job.authorizationSettlePromise ||= new Promise(resolve => setTimeout(resolve, crypto.randomInt(3000, 5001)))
+      await job.authorizationSettlePromise
+      authorization.signal?.throwIfAborted()
+      this.get(owner, input.id)
+    }
     // 等待授权页面及其资源结束加载，超时或取消时不上传未完成的会话；已完成 Cookie 账号核验的链路不等待无关页面资源。
     const deadline = Date.now() + 30000
     while (!authorization?.platform?.accountInfo && job.contents.isLoading()) {
@@ -147,7 +163,13 @@ class SessionObserver {
       await new Promise(resolve => setTimeout(resolve, 100))
       this.get(owner, input.id)
     }
-    await this.read(owner, input)
+    let storage
+    if (authorization?.mode !== 'check' && authorization?.platform?.publishCredentialsTimeoutMs) {
+      storage = await this.waitForPublishCredentials(owner, input, authorization)
+    } else {
+      await this.read(owner, input)
+      storage = job.storage
+    }
     await job.contents.session.cookies.flushStore()
     this.get(owner, input.id)
     const domains = job.origins.map(origin => new URL(origin).hostname)
@@ -157,10 +179,8 @@ class SessionObserver {
       cookies = cookies.map(c => ({ ...c, expirationDate: c.expirationDate || nextYear }))
     }
     this.get(owner, input.id)
-    const snapshot = { operationId: job.operationId, cookies, storage: job.storage }
+    const snapshot = { operationId: job.operationId, cookies, storage }
     if (authorization) {
-      const invalid = input.outcome === 'invalid' && authorization.mode === 'check' && authorization.expectedUserId
-      if (!invalid && !input.identity?.platformUserId) throw new ProfileValidationError('尚未取得平台真实身份，请等待登录完成。')
       Object.assign(snapshot, { identity: invalid ? { platformUserId: authorization.expectedUserId } : input.identity, outcome: invalid ? 'invalid' : 'valid', platform: authorization.platform, packageVersion: authorization.packageVersion })
     }
     const payload = Buffer.from(JSON.stringify(snapshot))
@@ -171,6 +191,33 @@ class SessionObserver {
     const cipher = crypto.createCipheriv('aes-256-gcm', key, iv)
     cipher.setAAD(Buffer.from(job.operationId))
     return { wrappedKey: crypto.publicEncrypt({ key: job.publicKey, oaepHash: 'sha256' }, key).toString('base64'), iv: iv.toString('base64'), ciphertext: Buffer.concat([cipher.update(payload), cipher.final()]).toString('base64'), ...{ tag: cipher.getAuthTag().toString('base64') } }
+  }
+  async waitForPublishCredentials (owner, input, authorization) {
+    const job = this.get(owner, input.id)
+    authorization.signal.throwIfAborted()
+    const loaded = await authorization.openPublishCredentialsPage()
+    if (!loaded?.ok) throw new Error('无法打开平台凭据采集页，请检查页面后重新授权。')
+    this.get(owner, input.id)
+    const duration = authorization.platform.publishCredentialsTimeoutMs
+    const deadline = Date.now() + duration
+    const timeout = AbortSignal.timeout(duration)
+    const signal = AbortSignal.any([authorization.signal, timeout])
+    const expired = () => Object.assign(new Error('抖音凭据采集页加载后 10 秒内未取得完整发布凭据，请重新授权。'), { code: 'PUBLISH_CREDENTIALS_TIMEOUT' })
+    let abort
+    const stopped = new Promise((_resolve, reject) => {
+      abort = () => reject(timeout.aborted ? expired() : signal.reason)
+      signal.addEventListener('abort', abort, { once: true })
+    })
+    try {
+      while (Date.now() < deadline) {
+        await Promise.race([this.read(owner, input), stopped])
+        signal.throwIfAborted()
+        if (Date.now() >= deadline) break
+        if (authorization.hasPublishCredentials(job.storage)) return job.storage
+        await Promise.race([delay(Math.min(200, Math.max(0, deadline - Date.now()))), stopped])
+      }
+      throw expired()
+    } finally { signal.removeEventListener('abort', abort) }
   }
   async accountSession (owner, input) {
     const job = this.get(owner, input.id)

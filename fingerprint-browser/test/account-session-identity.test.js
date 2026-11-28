@@ -5,6 +5,7 @@ const path = require('node:path')
 const vm = require('node:vm')
 const { EventEmitter } = require('node:events')
 const { ProfileValidationError } = require('../profile-store')
+const { MediaClientError } = require('../media-publish-host')
 
 function fixture (currentIdentity = '123456', platformKey = 'wechat') {
   const messages = []
@@ -24,10 +25,10 @@ function fixture (currentIdentity = '123456', platformKey = 'wechat') {
   }
   tab.view = { webContents: contents }
   const sandbox = {
-    URL, ProfileValidationError, path, process, sessionObserver: null,
+    URL, ProfileValidationError, MediaClientError, path, process, sessionObserver: null,
     tabBrowser: { getTab: () => tab, notify () {} },
     platformRuntime: {
-      load: async () => ({ runtime: { catalog: [{ key: platformKey, url: origin, origins: [origin], storageKeys, requiredStorageKeys: storageKeys, ...(bilibili || x || douyin ? { accountInfo: true } : { documentPaths: ['/cgi-bin/home'], identityRequest: '/cgi-bin/loginpage?url=%2Fcgi-bin%2Fhome' }) }] }, rpa: { identity: () => currentIdentity ? { platformUserId: currentIdentity, name: '最新资料', avatar: '' } : null } }),
+      load: async () => ({ runtime: { catalog: [{ key: platformKey, url: origin, origins: [origin], storageKeys, ...(douyin ? { useObservedIdentity: true, identityRequest: '/web/api/media/user/info' } : {}), ...(bilibili || x || douyin ? { accountInfo: true } : { documentPaths: ['/cgi-bin/home'], identityRequest: '/cgi-bin/loginpage?url=%2Fcgi-bin%2Fhome' }) }] }, rpa: { identity: (_key, body) => body?.user?.uid ? { platformUserId: body.user.uid, name: '页面当前账号', avatar: '' } : currentIdentity ? { platformUserId: currentIdentity, name: '最新资料', avatar: '' } : null } }),
       getAccountInfo: async input => { queries++; assert.equal(input.platformKey, platformKey); assert.equal(input.contents, contents); return currentIdentity ? { ok: true, identity: { platformUserId: currentIdentity, name: x ? '最新 X 资料' : '最新哔哩资料', avatar: '' } } : { ok: false, error: '平台登录已失效，请重新授权。' } }
     },
     dashboardView: { webContents: { isDestroyed: () => false, send: (channel, payload) => messages.push({ channel, payload }) } }, dashboardWindow: null
@@ -73,7 +74,7 @@ test('哔哩账号保存使用能力包重新核验，失效或切换 UID 时拒
   assert.equal(state.messages.length, 1)
   for (const id of ['654321', '']) {
     const rejected = fixture(id, 'bilibili')
-    await assert.rejects(rejected.save('test-tab', true), /账号不一致|登录信息保存未完成/)
+    await assert.rejects(rejected.save('test-tab', true), /账号不一致|平台登录已失效/)
     assert.equal(rejected.queries(), 1)
     assert.equal(rejected.messages.length, 0)
   }
@@ -96,14 +97,12 @@ test('X 已授权标签自动保存只推送当前 UID 匹配的会话', async (
   assert.equal(expired.messages.length, 0)
 })
 
-test('手动保存抖音重新授权时要求原 UID 和完整会话，并回传同一个授权操作', async () => {
+test('手动保存抖音重新授权核对原 UID，并在缺少发布凭据时回传同一授权操作', async () => {
   for (const id of ['123456', '654321']) {
     const state = fixture(id, 'douyin')
     state.tab.authConfig = { accountId: 'test-account', task: { id: 'test-reauthorize', mode: 'reauthorize', platformKey: 'douyin', expectedUserId: '123456' } }
     assert.equal(await state.save('test-tab'), null)
     state.contents.executeJavaScript = async () => ({})
-    if (id === '123456') await assert.rejects(state.save('test-tab', true), /会话尚未准备完整/)
-    state.contents.executeJavaScript = async () => Object.fromEntries(state.storageKeys.map(key => [key, 'test-only']))
     if (id !== '123456') {
       await assert.rejects(state.save('test-tab', true), /账号不一致/)
       assert.equal(state.messages.length, 0)
@@ -115,8 +114,32 @@ test('手动保存抖音重新授权时要求原 UID 和完整会话，并回传
     assert.equal(result.data.operationId, 'test-reauthorize')
     assert.equal(result.data.platform.key, 'douyin')
     assert.equal(result.data.outcome, 'valid')
+    assert.equal(Object.keys(result.data.storage).length, 0)
     assert.equal(state.messages.length, 1)
   }
+})
+
+test('手动保存的抖音会话请求未确认身份时，仍可使用同源页面的官方身份响应', async () => {
+  const state = fixture('', 'douyin')
+  state.contents.executeJavaScript = async source => source.includes('const response = await fetch')
+    ? { status: 200, url: 'https://creator.douyin.com/web/api/media/user/info', body: { user: { uid: '123456' } } }
+    : {}
+  const result = await state.save('test-tab', true)
+  assert.equal(result.data.identity.name, '页面当前账号')
+  assert.equal(state.queries(), 1)
+})
+
+test('授权保存错误使用账号消息，采集期间关闭标签时静默取消', async () => {
+  const state = fixture('', 'douyin')
+  state.contents.executeJavaScript = async () => ({})
+  await assert.rejects(state.save('test-tab', true), error => error.code === 'ACCOUNT_INFO_PENDING' && !error.message.includes('指纹配置无效'))
+  let destroyed = false
+  state.contents.isDestroyed = () => destroyed
+  state.contents.session.cookies.flushStore = async () => { destroyed = true; throw new Error('隔离测试：页面已关闭') }
+  const cancelled = await state.save('test-tab', true)
+  assert.equal(cancelled.ok, true)
+  assert.equal(cancelled.cancelled, true)
+  assert.equal(state.messages.length, 0)
 })
 
 test('未绑定环境的第三方账号标签加载零痕迹守护脚本且不携带私有契约或桌面桥接', async () => {

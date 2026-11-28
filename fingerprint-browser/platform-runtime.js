@@ -58,16 +58,40 @@ class PlatformRuntime {
       }
     }
     const id = crypto.randomUUID(); const controller = new AbortController()
-    const job = { owner, controller, done: false, message: '正在启动平台授权…', version: manifest.version }
+    if (input.tabContents && typeof runtime.hasPublishCredentials === 'function') {
+      desktop.capabilities = [...(desktop.capabilities || []), 'session-publish-credentials-v1']
+      desktop.authorizeCapture.signal = controller.signal
+      desktop.authorizeCapture.hasPublishCredentials = storage => runtime.hasPublishCredentials(platform.key, storage)
+      desktop.authorizeCapture.openPublishCredentialsPage = () => desktop.navigate({ id: input.tabId, url: platform.publishCredentialsUrl })
+    }
+    const job = { owner, controller, isTabClosing: input.isTabClosing, done: false, message: '正在启动平台授权…', version: manifest.version }
     this.jobs.set(id, job)
     const cancel = () => { controller.abort(); this.jobs.delete(id); cleanup() }
+    const cancelForTab = () => controller.abort()
     const navigate = (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) cancel() }
-    const cleanup = () => { clearTimeout(job.timer); owner.removeListener('destroyed', cancel); owner.removeListener('did-start-navigation', navigate) }
+    const cleanup = () => {
+      clearTimeout(job.timer)
+      owner.removeListener('destroyed', cancel)
+      owner.removeListener('did-start-navigation', navigate)
+      input.tabContents?.removeListener('destroyed', cancelForTab)
+    }
     job.cleanup = cleanup
     owner.once('destroyed', cancel)
     if (!input.persistAcrossNavigation) owner.on('did-start-navigation', navigate)
+    if (input.tabContents?.isDestroyed()) cancelForTab()
+    else input.tabContents?.once('destroyed', cancelForTab)
     job.timer = setTimeout(cancel, 15 * 60000); job.timer.unref()
-    job.promise = Promise.resolve().then(() => runtime.run({ desktop, rpa, task, tabId: input.tabId, signal: controller.signal, onProgress: message => { job.message = String(message).slice(0, 500) } })).then(result => { job.result = this.decryptCapture(result, keys.privateKey, request.id) }).catch(error => { if (!controller.signal.aborted) console.error('[平台任务失败]', { code: error.code || error.name, site: error.stack?.split('\n').slice(1, 4).join(' ') }); job.error = controller.signal.aborted ? '已取消平台任务。' : error.code === 'ACCOUNT_MISMATCH' ? error.message : platform.accountInfo ? '账号信息核验未完成，请确认平台已登录并检查网络；若客户端版本较旧，请更新后重试。' : '平台授权未完成，请检查登录窗口后重试。' }).finally(() => { job.done = true; clearTimeout(job.timer); job.timer = setTimeout(cancel, 60000); job.timer.unref() })
+    job.promise = Promise.resolve().then(() => runtime.run({ desktop, rpa, task, tabId: input.tabId, signal: controller.signal, onProgress: message => { job.message = String(message).slice(0, 500) } })).then(result => {
+      if (!controller.signal.aborted) job.result = this.decryptCapture(result, keys.privateKey, request.id)
+    }).catch(error => {
+      if (controller.signal.aborted || job.isTabClosing?.()) return
+      console.error('[平台任务失败]', { code: error.code || error.name, site: error.stack?.split('\n').slice(1, 4).join(' ') })
+      job.error = ['ACCOUNT_MISMATCH', 'PUBLISH_CREDENTIALS_TIMEOUT'].includes(error.code) ? error.message : platform.accountInfo ? '未能确认平台账号，请返回授权标签检查登录状态后重试。' : '平台授权未完成，请检查登录窗口后重试。'
+    }).finally(() => {
+      job.done = true
+      if (this.jobs.get(id) !== job) return
+      clearTimeout(job.timer); job.timer = setTimeout(cancel, 60000); job.timer.unref()
+    })
     return { id, version: manifest.version, tabId: input.tabId, environmentId: input.environmentId }
   }
   async getAccountInfo ({ platformKey, contents, storage }) {
@@ -90,7 +114,11 @@ class PlatformRuntime {
   async poll (owner, id, cancel = false) {
     const job = this.jobs.get(id)
     if (!job || job.owner !== owner) throw new ProfileValidationError('平台任务不存在或不属于当前页面。')
-    if (cancel) { job.controller.abort(); await job.promise }
+    if (cancel || job.isTabClosing?.()) job.controller.abort()
+    if (job.controller.signal.aborted) {
+      job.cleanup(); this.jobs.delete(id)
+      return { done: true, cancelled: true, version: job.version }
+    }
     const result = { done: job.done, message: job.message, version: job.version, ...(job.done ? { result: job.result, error: job.error } : {}) }
     if (job.done) { job.cleanup(); this.jobs.delete(id) }
     return result

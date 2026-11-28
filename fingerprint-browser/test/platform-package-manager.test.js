@@ -5,7 +5,30 @@ const path = require('node:path')
 const os = require('node:os')
 const crypto = require('node:crypto')
 const http = require('node:http')
+const { EventEmitter } = require('node:events')
 const { PlatformPackageManager } = require('../platform-package-manager')
+const { PlatformRuntime } = require('../platform-runtime')
+
+test('授权标签开始关闭时即取消对应任务，等待中的平台请求不会变成失败结果', async () => {
+  const platformRuntime = new PlatformRuntime('')
+  let taskSignal
+  let rejectTask
+  platformRuntime.load = async () => ({ manifest: { version: '0.4.23' }, runtime: {
+    catalog: [{ key: 'douyin', accountInfo: true }],
+    run: ({ signal }) => { taskSignal = signal; return new Promise((_resolve, reject) => { rejectTask = reject }) }
+  } })
+  const owner = Object.assign(new EventEmitter(), { getURL: () => 'http://127.0.0.1:8088/' })
+  const tabContents = Object.assign(new EventEmitter(), { isDestroyed: () => false })
+  let closing = false
+  const started = await platformRuntime.start(owner, { tabId: 'test-tab', tabContents, isTabClosing: () => closing, task: { id: 'test-operation', mode: 'reauthorize', platformKey: 'douyin' } }, {})
+  closing = true
+  const result = await platformRuntime.poll(owner, started.id)
+  assert.deepEqual(result, { done: true, cancelled: true, version: '0.4.23' })
+  assert.equal(taskSignal.aborted, true)
+  rejectTask(new Error('隔离测试：页面已关闭'))
+  assert.equal(platformRuntime.jobs.size, 0)
+  assert.equal(owner.listenerCount('destroyed'), 0)
+})
 
 // 这些最小能力仅供隔离更新测试，用于验证真实下载、摘要、缓存和切换，不进入发行包。
 async function release (directory, version) {

@@ -423,7 +423,8 @@ async function preparePlatformAuthorization (owner, input) {
 
   // 未选择环境时：直接创建受控标签页，不挂载任何环境与指纹配置，使用浏览器原生环境。
   if (!result) result = await tabBrowser.openOrdinary('about:blank', { kind: 'managed', ...policy })
-  return { tabId: result.tabId, environmentId: environment?.id || null }
+  const tab = tabBrowser.getTab?.(result.tabId)
+  return { tabId: result.tabId, environmentId: environment?.id || null, tabContents: tab?.view?.webContents, isTabClosing: () => Boolean(tab?.closing || tab?.closed) }
 }
 
 async function installClientUpdate () {
@@ -1552,22 +1553,30 @@ function registerIpc () {
     if (!id) return null
     const tab = tabBrowser.getTab(id)
     if (!tab) return null
+    if (tab.closing || tab.closed) return { ok: true, cancelled: true }
     if (!manual && tab.authConfig?.task) return null
     if (tab.authType !== 'platform' && tab.authType !== 'custom') {
-      if (manual) throw new ProfileValidationError('当前标签未关联账号，请从账号列表重新打开或发起授权。')
+      if (manual) throw new MediaClientError('AUTH_TAB_UNBOUND', '当前标签未关联账号，请从账号列表重新打开或发起授权。')
       return null
     }
     if (tab.saving) return { ok: true, saving: true }
     tab.saving = true
     tabBrowser.notify()
+    const contents = tab.view?.webContents
     try {
-      const contents = tab.view?.webContents
       if (!contents || contents.isDestroyed()) return null
       await contents.session.cookies.flushStore()
       const currentUrl = contents.getURL()
       let payload = null
 
       if (tab.authType === 'platform') {
+        platformRuntime ||= new PlatformRuntime(process.env.FP_PLATFORM_RUNTIME_DIR || path.join(process.resourcesPath, 'platform-runtime'))
+        const { runtime, rpa } = await platformRuntime.load()
+        const task = tab.authConfig?.task
+        const definition = runtime.catalog.find(item => item.key === (task?.platformKey || tab.authConfig?.platformKey))
+        if (!definition) throw new MediaClientError('PLATFORM_UNSUPPORTED', '客户端能力包不支持此平台。')
+        // 授权任务统一等待发布凭据，由自动采集路径提交结果，手动保存不另开计时或重复入库。
+        if (definition.publishCredentialsTimeoutMs && ['authorize', 'reauthorize'].includes(task?.mode)) return { ok: true, saving: true }
         let storage = {}
         let identity = null
         let cookies = []
@@ -1583,7 +1592,6 @@ function registerIpc () {
           cookies = allCookies.filter(c => typeof c.domain === 'string' && domains.some(host => host === c.domain.replace(/^\./, '') || host.endsWith('.' + c.domain.replace(/^\./, ''))))
           if (platformRuntime) {
             try {
-              const { rpa } = await platformRuntime.load()
               const platformKey = tab.authConfig?.task?.platformKey || tab.authConfig?.platformKey
               if (rpa && typeof rpa.identity === 'function') {
                 for (const res of job.responses || []) {
@@ -1615,23 +1623,15 @@ function registerIpc () {
           cookies = await contents.session.cookies.get({})
         }
 
-        platformRuntime ||= new PlatformRuntime(process.env.FP_PLATFORM_RUNTIME_DIR || path.join(process.resourcesPath, 'platform-runtime'))
-        const { runtime, rpa } = await platformRuntime.load()
-        const task = tab.authConfig?.task
-        const definition = runtime.catalog.find(item => item.key === (task?.platformKey || tab.authConfig?.platformKey))
-        if (!definition) throw new ProfileValidationError('客户端能力包不支持此平台。')
-        if (!definition.origins.includes(new URL(currentUrl).origin)) throw new ProfileValidationError('请返回账号所属平台后再保存登录信息。')
+        const currentOrigin = new URL(currentUrl).origin
+        if (!definition.origins.includes(currentOrigin)) throw new MediaClientError('AUTH_ORIGIN_MISMATCH', '请返回账号所属平台后再保存登录信息。')
+        let accountInfoError = ''
         if (definition.accountInfo) {
-          try {
-            const account = await platformRuntime.getAccountInfo({ platformKey: definition.key, contents, storage })
-            if (account?.ok && account.identity?.platformUserId) {
-              identity = account.identity
-            } else if (!account?.ok) {
-              if (manual) throw new Error(account?.error || '账号信息核验未通过')
-            }
-          } catch (e) {
-            if (manual) throw e
-            console.warn('[调用getAccountInfo异常]', e?.message || e)
+          const account = await platformRuntime.getAccountInfo({ platformKey: definition.key, contents, storage })
+          identity = account?.ok ? account.identity : null
+          accountInfoError = account?.error || ''
+          if (!identity?.platformUserId && manual && !definition.useObservedIdentity) {
+            throw new MediaClientError('ACCOUNT_INFO_PENDING', accountInfoError || '尚未确认当前登录账号，请等待平台登录完成后重试。')
           }
         }
         // 文档身份每次保存前重新读取，避免沿用上次登录身份而覆盖切换后的账号会话。
@@ -1639,7 +1639,7 @@ function registerIpc () {
         if (!identity?.platformUserId) {
           try {
             let activeFetchScript = null
-            if (definition.identityRequest) {
+            if (definition.identityRequest && currentOrigin === new URL(definition.url || currentUrl).origin) {
               const isDoc = Boolean(definition.documentPaths?.length)
               activeFetchScript = '(async () => { try { const response = await fetch(' + JSON.stringify(definition.identityRequest) + ', { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) }); return { url: response.url, status: response.status, body: await ' + (isDoc ? 'response.text()' : 'response.json()') + ' } } catch(e) { return null } })()'
             } else if (definition.key === 'kuaishou') {
@@ -1651,7 +1651,7 @@ function registerIpc () {
             }
             if (activeFetchScript) {
               const res = await contents.executeJavaScript(activeFetchScript)
-              if (res?.body) {
+              if (res?.body && res.status >= 200 && res.status < 300) {
                 let body = res.body
                 if (typeof body === 'string' && !definition.documentPaths?.length) {
                   try { body = JSON.parse(body) } catch {}
@@ -1664,15 +1664,15 @@ function registerIpc () {
             console.warn('[身份主动核验保底异常]', e?.message || e)
           }
         }
-        if (!identity?.platformUserId) throw new ProfileValidationError('尚未确认当前登录账号，请等待平台登录完成后重试。')
+        if (!identity?.platformUserId) throw new MediaClientError('ACCOUNT_INFO_PENDING', accountInfoError || '尚未确认当前登录账号，请等待平台登录完成后重试。')
         const expectedUserId = task?.expectedUserId || tab.authConfig?.expectedUserId
-        if (expectedUserId && identity.platformUserId !== expectedUserId) throw new ProfileValidationError('当前登录账号与原账号不一致，未更新登录信息。')
+        if (expectedUserId && identity.platformUserId !== expectedUserId) throw new MediaClientError('ACCOUNT_MISMATCH', '当前登录账号与原账号不一致，未更新登录信息。')
         await contents.session.cookies.flushStore()
         cookies = await contents.session.cookies.get({})
         cookies = cookies.filter(cookie => definition.origins.some(origin => { const host = new URL(origin).hostname; const domain = cookie.domain?.replace(/^\./, ''); return domain && (host === domain || host.endsWith('.' + domain)) }))
         storage = Object.fromEntries(Object.entries(storage).filter(([origin]) => definition.origins.includes(origin)).map(([origin, values]) => [origin, Object.fromEntries(Object.entries(values).filter(([key]) => definition.storageKeys.includes(key)))]))
-        if (!cookies.length) throw new ProfileValidationError('尚未取得有效登录信息，请完成登录后重试。')
-        if (definition.requiredStorageKeys?.some(key => !storage[new URL(definition.url).origin]?.[key])) throw new ProfileValidationError('平台登录会话尚未准备完整，请稍后重试。')
+        if (!cookies.length) throw new MediaClientError('SESSION_INCOMPLETE', '尚未取得有效登录信息，请完成登录后重试。')
+        if (definition.requiredStorageKeys?.some(key => !storage[new URL(definition.url).origin]?.[key])) throw new MediaClientError('SESSION_INCOMPLETE', '平台登录会话尚未准备完整，请稍后重试。')
 
         payload = {
           type: 'platform',
@@ -1774,6 +1774,7 @@ function registerIpc () {
         }
       }
 
+      if (tab.closing || tab.closed || contents.isDestroyed()) return { ok: true, cancelled: true }
       const captureAccountId = payload?.operationId || payload?.websiteAccountId || payload?.accountId
       if (tab.dataDir && captureAccountId && Array.isArray(payload?.cookies) && payload.cookies.length > 0) {
         try {
@@ -1795,7 +1796,12 @@ function registerIpc () {
       }
       return { ok: true, data: payload }
     } catch (error) {
-      if (manual) throw error instanceof ProfileValidationError ? error : new ProfileValidationError('登录信息保存未完成，请检查平台页面和网络后重试。')
+      if (tab.closing || tab.closed || contents?.isDestroyed()) return { ok: true, cancelled: true }
+      if (manual) {
+        if (error instanceof MediaClientError) throw error
+        console.warn('[保存账号登录信息失败]', { code: error.code || error.name })
+        throw new MediaClientError('AUTH_SAVE_FAILED', '无法读取当前标签的登录信息，请刷新平台页面后重试。')
+      }
       return null
     } finally {
       tab.saving = false
@@ -1805,10 +1811,9 @@ function registerIpc () {
 
   handle('tabs:save-auth', async (event, tabId) => {
     const id = tabId || tabBrowser.activeId
-    if (!id) throw new ProfileValidationError('未选择需要保存的标签页。')
+    if (!id) throw new MediaClientError('AUTH_TAB_UNBOUND', '未选择需要保存的标签页。')
     const result = await saveTabAuth(id, true)
-    if (!result) throw new ProfileValidationError('保存授权数据失败：网页已关闭或未找到。')
-    return result
+    return result || { ok: true, cancelled: true }
   })
   handle('tabs:set-capabilities', async (_event, payload) => ({ ok: true, policy: tabBrowser.setCapabilities(payload) }))
   handle('tabs:list-v2', async (event, req) => {
@@ -2702,6 +2707,7 @@ async function start () {
         if (signal.aborted) break
         const polled = await platformRuntime.poll(sender, started.id, false)
         if (polled.done) {
+          if (polled.cancelled) throw Object.assign(new Error('授权标签已关闭。'), { code: 'AUTH_CANCELLED' })
           if (polled.error) throw Object.assign(new Error(polled.error), { code: 'PLATFORM_AUTH_FAILED' })
           return {
             outcome: polled.result?.outcome || 'valid',
