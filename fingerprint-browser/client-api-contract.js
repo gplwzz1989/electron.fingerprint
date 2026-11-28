@@ -10,6 +10,7 @@ const browserApi = {
 const desktopBridge = {
   renderLyricVideo: 'media:render-lyric-video',
   allowLocalMedia: 'media-publish:allow-local-media', importWordDocument: 'media-publish:import-word',
+  mediaInteraction: 'media-publish:interaction',
   mediaPublishCapabilities: 'media-publish:capabilities', submitMediaPublish: 'media-publish:submit', queryMediaPublishOptions: 'media-publish:options', readMediaPublish: 'media-publish:read', cancelMediaPublish: 'media-publish:cancel', resumeMediaPublish: 'media-publish:resume', generateDoubao: 'ai-create:generate', generateChatGPT: 'ai-create:generate-chatgpt', generateChatGPTImage: 'ai-create:generate-chatgpt-image', readDoubaoArticle: 'ai-create:read-article', deleteDoubaoConversation: 'ai-create:delete-conversation', deleteChatGPTConversation: 'ai-create:delete-chatgpt-conversation', readDoubaoImage: 'ai-create:image', readDoubaoMedia: 'ai-create:media', downloadDoubaoMedia: 'ai-create:download-media', downloadOnlineResource: 'media:download-online-resource',
   platformStatus: 'platform:status', startPlatformTask: 'platform:start', pollPlatformTask: 'platform:poll', cancelPlatformTask: 'platform:cancel',
   executeTask: 'task:execute', queryTask: 'task:query', cancelTask: 'task:cancel',

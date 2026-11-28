@@ -527,7 +527,7 @@ function registerIpc () {
     try { await window.loadURL(url) } catch { window.destroy(); throw new ProfileValidationError('插件页面打开失败，请检查插件文件和兼容性。') }
     return { ok: true }
   })
-  for (const [action, method] of Object.entries({ capabilities: 'capabilities', submit: 'submit', options: 'query', read: 'read', cancel: 'cancel', resume: 'resume' })) {
+  for (const [action, method] of Object.entries({ capabilities: 'capabilities', submit: 'submit', options: 'query', read: 'read', cancel: 'cancel', resume: 'resume', interaction: 'interaction' })) {
     handle('media-publish:' + action, async (event, input) => {
       if (capabilityRegistry.entries.get(event.sender.id)?.kind !== 'home') throw new MediaClientError('PERMISSION_DENIED', '只有固定首页可以调用发布功能。')
       if (!mediaPublishHost) throw new MediaClientError('CAPABILITY_UNAVAILABLE', '发布执行层尚未初始化完成。')

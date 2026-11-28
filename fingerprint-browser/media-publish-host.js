@@ -23,6 +23,7 @@ const crypto                               = require('node:crypto')
 
 
 
+
 const { MediaNodeRuntime }                                                                                                                                                    = require('./media-publish-runtime')
 const { MediaNodePackages }                                                                                                                                                  = require('./media-publish-packages')
 
@@ -53,6 +54,8 @@ class MediaPublishHost {
     if (typeof filePath !== 'string' || !filePath.trim()) return false
     return this.trustedLocalFiles.has(path.normalize(filePath).toLowerCase())
   }
+
+  interaction(payload         )                   { return this.core().interaction(payload) }
 
   get available()          { return Boolean(this.runtime?.available) }
 
@@ -90,7 +93,11 @@ class MediaPublishHost {
       this.state = { format: 'media-publish-host/1', clientId: crypto.randomUUID(), encryptionKey: crypto.randomBytes(32).toString('hex'), owners: [] }
       await this.persist()
     }
-    this.runtime = new MediaNodeRuntime({ stateDirectory: path.join(this.input.directory, 'state'), encryptionKey: Buffer.from(this.state.encryptionKey, 'hex'), onEvent: event => this.receive(event) })
+    const notifications = { onInteractionAvailable: (streamKey       ) => {
+      const home = this.input.getHome()
+      if (home && !home.isDestroyed() && home.getURL().split('#')[0] === this.input.homeUrl) home.send('media-interaction:available', { streamKey })
+    } }
+    this.runtime = new MediaNodeRuntime({ ...notifications, stateDirectory: path.join(this.input.directory, 'state'), encryptionKey: Buffer.from(this.state.encryptionKey, 'hex'), onEvent: event => this.receive(event) })
     this.packages = new MediaNodePackages({ directory: path.join(this.input.directory, 'packages'), bundledDirectory: this.input.bundledDirectory, url: this.input.manifestUrl, channel: this.input.channel, runtime: this.runtime })
     await this.packages.initialize()
     void this.packages.check()

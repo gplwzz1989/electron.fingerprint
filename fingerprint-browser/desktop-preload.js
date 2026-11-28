@@ -93,6 +93,12 @@ contextBridge.exposeInMainWorld('desktopBridge', {
   },
   allowLocalMedia: input => ipcRenderer.invoke('media-publish:allow-local-media', input),
   importWordDocument: input => ipcRenderer.invoke('media-publish:import-word', input),
+  mediaInteraction: input => ipcRenderer.invoke('media-publish:interaction', input),
+  onMediaInteraction: callback => {
+    const listener = (_event, notice) => callback(notice)
+    ipcRenderer.on('media-interaction:available', listener)
+    return () => ipcRenderer.removeListener('media-interaction:available', listener)
+  },
   mediaPublishCapabilities: input => ipcRenderer.invoke('media-publish:capabilities', input || {}),
   submitMediaPublish: input => ipcRenderer.invoke('media-publish:submit', input),
   queryMediaPublishOptions: input => ipcRenderer.invoke('media-publish:options', input),

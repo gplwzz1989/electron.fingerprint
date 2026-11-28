@@ -4,6 +4,7 @@ const fs: typeof import('node:fs/promises') = require('node:fs/promises')
 const path: typeof import('node:path') = require('node:path')
 const crypto: typeof import('node:crypto') = require('node:crypto')
 interface Runtime {
+  interaction(payload: unknown): Promise<unknown>
   parseWord(input: { bytes: Uint8Array }): Promise<unknown>
   readonly available: boolean
   readonly current?: { version: string; apiVersion: string }
@@ -53,6 +54,8 @@ class MediaPublishHost {
     return this.trustedLocalFiles.has(path.normalize(filePath).toLowerCase())
   }
 
+  interaction(payload: unknown): Promise<unknown> { return this.core().interaction(payload) }
+
   get available(): boolean { return Boolean(this.runtime?.available) }
 
   parseWord(input: { bytes: Uint8Array }): Promise<unknown> { return this.core().parseWord(input) }
@@ -89,7 +92,11 @@ class MediaPublishHost {
       this.state = { format: 'media-publish-host/1', clientId: crypto.randomUUID(), encryptionKey: crypto.randomBytes(32).toString('hex'), owners: [] }
       await this.persist()
     }
-    this.runtime = new MediaNodeRuntime({ stateDirectory: path.join(this.input.directory, 'state'), encryptionKey: Buffer.from(this.state.encryptionKey, 'hex'), onEvent: event => this.receive(event) })
+    const notifications = { onInteractionAvailable: (streamKey:string) => {
+      const home = this.input.getHome()
+      if (home && !home.isDestroyed() && home.getURL().split('#')[0] === this.input.homeUrl) home.send('media-interaction:available', { streamKey })
+    } }
+    this.runtime = new MediaNodeRuntime({ ...notifications, stateDirectory: path.join(this.input.directory, 'state'), encryptionKey: Buffer.from(this.state.encryptionKey, 'hex'), onEvent: event => this.receive(event) })
     this.packages = new MediaNodePackages({ directory: path.join(this.input.directory, 'packages'), bundledDirectory: this.input.bundledDirectory, url: this.input.manifestUrl, channel: this.input.channel, runtime: this.runtime })
     await this.packages.initialize()
     void this.packages.check()

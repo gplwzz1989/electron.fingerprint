@@ -21,6 +21,7 @@ class MediaNodeRuntime {
   private readonly encryptionKey: Uint8Array
   private readonly onEvent: (event: TaskEvent) => void | Promise<void>
   private readonly pending = new Map<string, PendingCall>()
+  private readonly subscriptions = new Set<string>()
   private readonly activeJobs = new Map<string, number>()
   private readonly sequences = new Map<string, { sequence: number; active: boolean }>()
   private child?: ChildProcess
@@ -30,7 +31,9 @@ class MediaNodeRuntime {
   private stopping = false
   private initialized = false
 
-  constructor(input: { stateDirectory: string; encryptionKey: Uint8Array; onEvent: (event: TaskEvent) => void | Promise<void> }) {
+  private readonly onInteractionAvailable?: (key:string) => void
+  constructor(input: { stateDirectory: string; encryptionKey: Uint8Array; onEvent: (event: TaskEvent) => void | Promise<void>; onInteractionAvailable?: (key:string) => void }) {
+    this.onInteractionAvailable = input.onInteractionAvailable
     this.stateDirectory = input.stateDirectory
     this.encryptionKey = new Uint8Array(input.encryptionKey)
     this.onEvent = input.onEvent
@@ -43,7 +46,7 @@ class MediaNodeRuntime {
     if (this.stopping) throw new Error('发布执行层正在退出。')
     if (this.release?.manifest.entry.sha256 === input.manifest.entry.sha256 && this.available) return
     this.candidate = input
-    if (!this.activeJobs.size && !this.pending.size) await this.activate()
+    if (!this.activeJobs.size && !this.subscriptions.size && !this.pending.size) await this.activate()
   }
 
   async call<K extends CoreOperation>(input: { operation: K; payload: Parameters<MediaPlatformService[K]>[0] }): Promise<Awaited<ReturnType<MediaPlatformService[K]>>> {
@@ -146,6 +149,7 @@ class MediaNodeRuntime {
   private receive(value: unknown): void {
     if (!value || typeof value !== 'object') return
     const message = value as { type?: string; id?: string; result?: unknown; event?: TaskEvent }
+    if (message.type === 'interaction-available' && 'streamKey' in value && typeof value.streamKey === 'string') { this.onInteractionAvailable?.(value.streamKey); return }
     if (message.type === 'ai-event' && typeof message.id === 'string') { this.pending.get(message.id)?.onAiEvent?.(message.event); return }
     if (message.type === 'reply' && typeof message.id === 'string') {
       const call = this.pending.get(message.id)
@@ -191,6 +195,7 @@ class MediaNodeRuntime {
     this.initialized = false
     if (!this.stopping && !this.switching && this.release) this.candidate = this.release
     this.activeJobs.clear()
+    this.subscriptions.clear()
     for (const call of this.pending.values()) {
       clearTimeout(call.timer)
       call.reject(new Error('发布执行进程已退出，请先核对任务状态。'))
@@ -198,8 +203,21 @@ class MediaNodeRuntime {
     this.pending.clear()
   }
 
+  async interaction(payload: unknown): Promise<unknown> {
+    if (this.switching) await this.switching
+    if (!this.available && this.candidate) await this.activate()
+    const result = await this.rpc({ operation: 'interaction', payload }) as { ok?: boolean; data?: { subscriptionId?: string; state?: string } }
+    const request = payload as { method?: string }
+    if (result.ok && result.data?.subscriptionId) {
+      if (result.data.state === 'stopped') this.subscriptions.delete(result.data.subscriptionId)
+      else if (request.method === 'startSubscription' || request.method === 'getSubscriptionState') this.subscriptions.add(result.data.subscriptionId)
+    }
+    this.activateWhenIdle()
+    return result
+  }
+
   private activateWhenIdle(): void {
-    if (!this.stopping && this.candidate && !this.switching && !this.activeJobs.size && !this.pending.size) void this.activate().catch(() => {})
+    if (!this.stopping && this.candidate && !this.switching && !this.activeJobs.size && !this.subscriptions.size && !this.pending.size) void this.activate().catch(() => {})
   }
 }
 

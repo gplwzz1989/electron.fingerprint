@@ -57,6 +57,13 @@ class MediaPublishWorker {
     try {
       let result
       if (request.operation === 'initialize') result = await this.initialize(request.payload                  )
+      else if (request.operation === 'interaction') {
+        const input = request.payload
+        const api = (this.service                                                                                                               )?.interaction
+        const allowed = ['getCapabilities','listConversations','getConversation','listMessages','listCommentedContents','listComments','sendMessage','sendComment','startSubscription','getSubscriptionState','readEvents','acknowledgeEvents','stopSubscription']
+        result = api && allowed.includes(input.method) && typeof api[input.method] === 'function' ? await api[input.method](input.args)
+          : { ok: false, error: { code: 'CAPABILITY_UNAVAILABLE', message: '请更新互动能力包。' } }
+      }
       else if (request.operation === 'parseWord') {
         const input = request.payload
         if (!this.wordParser) result = { ok: false, error: { message: '当前能力包尚未支持 Word 导入，请更新能力包。' } }
@@ -120,7 +127,6 @@ class MediaPublishWorker {
               prompt: input.prompt,
               timeoutMs: 600000,
               ...(!isChatGPT && input.artifactId ? { artifactId: input.artifactId } : {}),
-              ...(!isChatGPT && input.kind === 'image' && input.ratio ? { ratio: input.ratio } : {}),
               ...(isChatGPT && typeof input.userAgent === 'string' && input.userAgent.trim() ? { userAgent: input.userAgent.trim() } : {}),
               ...(input.stream ? { stream: true } : {})
             })
@@ -198,6 +204,7 @@ class MediaPublishWorker {
     if (entry.apiVersion !== input.apiVersion || entry.packageVersion !== input.version || typeof entry.createMediaPlatform !== 'function') throw new Error('模块版本不一致')
     this.service = entry.createMediaPlatform({
       state: { mode: 'file', directory: input.stateDirectory, encryptionKey: new Uint8Array(input.encryptionKey) },
+      ...{ onInteractionAvailable: (notice                    ) => process.send?.({ type: 'interaction-available', ...notice }) },
       onEvent: (event           ) => { process.send?.({ type: 'event', event }) }
     })
     for (const operation of operations) if (typeof this.service[operation] !== 'function') throw new Error('模块接口不完整')

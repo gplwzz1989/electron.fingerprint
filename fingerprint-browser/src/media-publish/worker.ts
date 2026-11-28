@@ -6,7 +6,7 @@ const path: typeof import('node:path') = require('node:path')
 
 const operations = ['getCapabilities', 'submitPublish', 'queryPublishOptions', 'getPlatformIdentity', 'getPublishState', 'cancelPublish', 'resumePublish', 'checkPublishStatus'] as const
 type CoreOperation = typeof operations[number]
-interface WorkerRequest { id: string; operation: CoreOperation | 'initialize' | 'dispose' | 'generateAi' | 'parseWord' | 'deleteDoubaoConversation' | 'deleteChatGPTConversation'; payload: unknown }
+interface WorkerRequest { id: string; operation: CoreOperation | 'interaction' | 'initialize' | 'dispose' | 'generateAi' | 'parseWord' | 'deleteDoubaoConversation' | 'deleteChatGPTConversation'; payload: unknown }
 type AiFunction = (input: { cookie: string; prompt: string; timeoutMs: number; stream?: true; artifactId?: string; userAgent?: string }) => Promise<unknown> | AsyncIterable<unknown>
 type ConversationDeleteFunction = (input: { cookie: string; conversationId: string; timeoutMs: number; userAgent?: string }) => Promise<unknown>
 interface ChatGPTImagePayload { id: string; mimeType: string; width: number; height: number; base64: string }
@@ -56,6 +56,13 @@ class MediaPublishWorker {
     try {
       let result: unknown
       if (request.operation === 'initialize') result = await this.initialize(request.payload as Initialization)
+      else if (request.operation === 'interaction') {
+        const input = request.payload as { method: string; args: unknown }
+        const api = (this.service as (MediaPlatformService & { interaction?: Record<string, (value: unknown) => Promise<unknown>> }) | undefined)?.interaction
+        const allowed = ['getCapabilities','listConversations','getConversation','listMessages','listCommentedContents','listComments','sendMessage','sendComment','startSubscription','getSubscriptionState','readEvents','acknowledgeEvents','stopSubscription']
+        result = api && allowed.includes(input.method) && typeof api[input.method] === 'function' ? await api[input.method](input.args)
+          : { ok: false, error: { code: 'CAPABILITY_UNAVAILABLE', message: '请更新互动能力包。' } }
+      }
       else if (request.operation === 'parseWord') {
         const input = request.payload as { bytes?: Uint8Array }
         if (!this.wordParser) result = { ok: false, error: { message: '当前能力包尚未支持 Word 导入，请更新能力包。' } }
@@ -196,6 +203,7 @@ class MediaPublishWorker {
     if (entry.apiVersion !== input.apiVersion || entry.packageVersion !== input.version || typeof entry.createMediaPlatform !== 'function') throw new Error('模块版本不一致')
     this.service = entry.createMediaPlatform({
       state: { mode: 'file', directory: input.stateDirectory, encryptionKey: new Uint8Array(input.encryptionKey) },
+      ...{ onInteractionAvailable: (notice: {streamKey:string}) => process.send?.({ type: 'interaction-available', ...notice }) },
       onEvent: (event: TaskEvent) => { process.send?.({ type: 'event', event }) }
     })
     for (const operation of operations) if (typeof this.service[operation] !== 'function') throw new Error('模块接口不完整')
