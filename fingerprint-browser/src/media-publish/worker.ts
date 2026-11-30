@@ -59,7 +59,7 @@ class MediaPublishWorker {
       else if (request.operation === 'interaction') {
         const input = request.payload as { method: string; args: unknown }
         const api = (this.service as (MediaPlatformService & { interaction?: Record<string, (value: unknown) => Promise<unknown>> }) | undefined)?.interaction
-        const allowed = ['getCapabilities','listConversations','getConversation','listMessages','listCommentedContents','listComments','sendMessage','sendComment','startSubscription','getSubscriptionState','readEvents','acknowledgeEvents','stopSubscription']
+        const allowed = ['getCapabilities','listConversations','getConversation','listMessages','listCommentedContents','listComments','sendMessage','sendComment','startSubscription','getSubscriptionState','readEvents','acknowledgeEvents','stopSubscription','getAnalyticsCapabilities','collectAccountAnalytics']
         result = api && allowed.includes(input.method) && typeof api[input.method] === 'function' ? await api[input.method](input.args)
           : { ok: false, error: { code: 'CAPABILITY_UNAVAILABLE', message: '请更新互动能力包。' } }
       }
