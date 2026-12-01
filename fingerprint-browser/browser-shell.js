@@ -90,6 +90,10 @@
     updateLayout()
     const tab = rawTabs.find(entry => entry.id === snapshot.activeId) || home
     if (tab.error && (changed || oldTab?.error !== tab.error)) showError(tab.error)
+    const authorizationWarning = document.getElementById('authorization-warning')
+    const showAuthorizationWarning = Boolean(tab.kind === 'managed' && tab.authType && !tab.environmentId && !tab.ownerEnvironmentId && !tab.hasFingerprint && tab.warning)
+    authorizationWarning.textContent = showAuthorizationWarning ? tab.warning : ''
+    authorizationWarning.hidden = !showAuthorizationWarning
     address.readOnly = !snapshot.activeId || tab.kind === 'extensions'; address.setAttribute('aria-label', address.readOnly ? '当前页面地址（只读）' : '网页地址'); document.getElementById('readonly-label').hidden = !address.readOnly
     const displayAddress = tab.kind === 'extensions' ? 'qijie:extention-manage' : tab.url === 'about:blank' && tab.kind === 'ordinary' ? '' : tab.url || ''
     if (!editing) address.value = displayAddress

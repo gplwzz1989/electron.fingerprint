@@ -169,3 +169,55 @@ test('未绑定环境的第三方账号标签加载零痕迹守护脚本且不�
   assert.equal(baselineApplied, true)
   assert.equal(browser.tabs.get('test-tab').authType, 'platform')
 })
+
+test('授权基线警告仅显示在当前标签，加载时保留，切换到其他标签或首页时隐藏', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../browser-shell.js'), 'utf8')
+  function node () {
+    return {
+      dataset: {}, style: {}, children: [], hidden: true, value: '',
+      classList: { toggle () {} }, setAttribute () {},
+      append (child) { this.children.push(child) }, replaceChildren () { this.children = [] }
+    }
+  }
+  const nodes = new Map()
+  const getNode = selector => { if (!nodes.has(selector)) nodes.set(selector, node()); return nodes.get(selector) }
+  const timers = new Map()
+  let sequence = 0
+  const sandbox = {
+    document: { getElementById: getNode, querySelector: getNode, createElement: node },
+    state: { tabs: [], activeId: null, home: {} }, draggingId: null, editing: false,
+    address: node(), list: node(), pinned: node(), symbols: {}, updateLayout () {}, URL,
+    clearTimeout: id => timers.delete(id), setTimeout: callback => { timers.set(++sequence, callback); return sequence }
+  }
+  vm.runInNewContext('let errorTimer; ' + source.slice(source.indexOf('  function showError ('), source.indexOf("  document.addEventListener('click',")), sandbox)
+  const warning = '浏览器基础兼容配置未能完整应用，当前授权页面将继续加载。'
+  const tabs = [{ id: 'authorization', kind: 'managed', authType: 'platform', url: 'https://om.qq.com/', warning }, { id: 'other', kind: 'ordinary', url: 'https://example.com/', warning: '其他标签原有警告' }]
+  sandbox.render({ activeId: 'authorization', tabs })
+  assert.equal(getNode('authorization-warning').textContent, warning)
+  assert.equal(getNode('authorization-warning').hidden, false)
+  assert.equal(getNode('error').hidden, true, '授权警告不能占用普通错误提示')
+  assert.equal(timers.size, 0, '指纹警告不应被普通错误提示的计时器清除')
+  sandbox.render({ activeId: 'authorization', tabs: tabs.map(tab => ({ ...tab, loading: true })) })
+  assert.equal(getNode('authorization-warning').hidden, false)
+  sandbox.render({ activeId: 'other', tabs })
+  assert.equal(getNode('authorization-warning').hidden, true, '不能展示普通标签原有的 warning')
+  for (const bound of [{ environmentId: 'environment' }, { ownerEnvironmentId: 'environment' }, { hasFingerprint: true }]) {
+    sandbox.render({ activeId: 'authorization', tabs: [{ ...tabs[0], ...bound }] })
+    assert.equal(getNode('authorization-warning').hidden, true, '不能展示环境标签原有的 warning')
+  }
+  sandbox.render({ activeId: 'authorization', tabs })
+  assert.equal(getNode('authorization-warning').hidden, false)
+  sandbox.showError('网页加载失败')
+  assert.equal(getNode('error').hidden, false)
+  const timer = [...timers.values()][0]
+  sandbox.render({ activeId: 'other', tabs })
+  assert.equal(getNode('authorization-warning').hidden, true)
+  assert.equal(getNode('error').hidden, false, '普通错误仍保持原有的切换标签行为')
+  assert.equal([...timers.values()][0], timer, '切换标签不应取消普通错误的六秒计时器')
+  timers.clear(); timer()
+  assert.equal(getNode('error').hidden, true)
+  sandbox.render({ activeId: 'authorization', tabs })
+  assert.equal(getNode('authorization-warning').hidden, false)
+  sandbox.render({ activeId: null, tabs, home: {} })
+  assert.equal(getNode('authorization-warning').hidden, true)
+})

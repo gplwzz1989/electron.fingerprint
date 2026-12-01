@@ -32,3 +32,6 @@
 .extension-actions .extension-button:hover {
   background: #dfe8fc;
 }
+
+#authorization-warning{position:fixed;top:36px;right:48px;max-width:55%;padding:9px 14px;background:#fffbeb;border:1px solid #f5d778;border-radius:7px;margin:0;color:#92400e;font-size:12px;z-index:4}
+#error:not([hidden])+#authorization-warning{display:none}

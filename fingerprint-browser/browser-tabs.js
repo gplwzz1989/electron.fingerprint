@@ -203,7 +203,7 @@ class TabBrowser {
       activeId: this.activeId,
       maximized: this.window?.isMaximized?.() || false,
       home: home && !home.isDestroyed() ? { url: home.getURL() || this.homeUrl, loading: home.isLoading(), canGoBack: home.navigationHistory.canGoBack(), canGoForward: home.navigationHistory.canGoForward(), error: this.homeError || '' } : {},
-      tabs: [...this.tabs.values()].map(tab => !tab.profile ? ({ id: tab.id, kind: tab.kind, background: Boolean(tab.background), hasFingerprint: Boolean(tab.hasFingerprint), favicon: tab.favicon || '', authType: tab.authType || null, showSaveButton: tab.showSaveButton !== undefined ? Boolean(tab.showSaveButton) : true, saving: Boolean(tab.saving), ownerEnvironmentId: tab.ownerEnvironmentId, profileId: tab.ownerEnvironmentId ? this.environmentRepository.get(tab.ownerEnvironmentId)?.profileId : undefined, title: tab.title, url: tab.url, loading: tab.loading, error: tab.error, canGoBack: tab.view.webContents.navigationHistory.canGoBack(), canGoForward: tab.view.webContents.navigationHistory.canGoForward() }) : ({
+      tabs: [...this.tabs.values()].map(tab => !tab.profile ? ({ id: tab.id, kind: tab.kind, background: Boolean(tab.background), hasFingerprint: Boolean(tab.hasFingerprint), favicon: tab.favicon || '', authType: tab.authType || null, showSaveButton: tab.showSaveButton !== undefined ? Boolean(tab.showSaveButton) : true, saving: Boolean(tab.saving), ownerEnvironmentId: tab.ownerEnvironmentId, profileId: tab.ownerEnvironmentId ? this.environmentRepository.get(tab.ownerEnvironmentId)?.profileId : undefined, title: tab.title, url: tab.url, loading: tab.loading, warning: tab.warning, error: tab.error, canGoBack: tab.view.webContents.navigationHistory.canGoBack(), canGoForward: tab.view.webContents.navigationHistory.canGoForward() }) : ({
         id: tab.id,
         kind: 'managed',
         background: Boolean(tab.background),
@@ -500,7 +500,18 @@ class TabBrowser {
     const tabSession = options.session || session.fromPartition(kind === 'ordinary' ? 'persist:ordinary-browser' : `persist:managed-${randomUUID()}`)
     this.onSessionCreated(tabSession)
     const isThirdPartyPage = kind === 'ordinary' || Boolean(options.authType || options.ownerEnvironmentId)
-    if (isThirdPartyPage) applyFingerprintConfig(tabSession, createChromeBaselineProfile(), { allowMissingCapabilitiesQuery: true })
+    let warning = ''
+    if (isThirdPartyPage) {
+      try {
+        applyFingerprintConfig(tabSession, createChromeBaselineProfile(), { allowMissingCapabilitiesQuery: true })
+      } catch (error) {
+        // 仅未绑定环境的授权允许基线异常后继续，环境会话仍须严格校验指纹。
+        const environmentSession = [...this.tabs.values()].some(entry => entry.view.webContents.session === tabSession && (entry.environmentId || entry.ownerEnvironmentId || entry.hasFingerprint))
+        if (kind !== 'managed' || !options.authType || options.ownerEnvironmentId || environmentSession) throw error
+        console.warn('[未绑定环境授权] 浏览器基线配置未能完整应用:', error)
+        warning = '浏览器基础兼容配置未能完整应用，当前授权页面将继续加载。'
+      }
+    }
     tabSession.setPermissionRequestHandler((_contents, permission, callback) => callback(isPermissionAllowed(permission)))
     tabSession.setPermissionCheckHandler((_contents, permission) => isPermissionAllowed(permission))
     if (kind === 'ordinary' || options.authType) await this.extensionManager?.attachSession(tabSession)
@@ -510,7 +521,7 @@ class TabBrowser {
     const pinnedTitle = options.name ? String(options.name).trim() : null
     const authType = options.authType || null
     const showSaveButton = options.showSaveButton !== undefined ? Boolean(options.showSaveButton) : true
-    const tab = { id: randomUUID(), kind, background, autoCloseMs, autoCloseTimer: null, autoCloseStarted: false, ownerEnvironmentId: options.ownerEnvironmentId, view, title: pinnedTitle || '新标签页', pinnedTitle, authType, showSaveButton, saving: false, authConfig: options.authConfig || null, url, error: '', loading: false, networkProxy: options.proxy }
+    const tab = { id: randomUUID(), kind, background, autoCloseMs, autoCloseTimer: null, autoCloseStarted: false, ownerEnvironmentId: options.ownerEnvironmentId, view, title: pinnedTitle || '新标签页', pinnedTitle, authType, showSaveButton, saving: false, authConfig: options.authConfig || null, url, warning, error: '', loading: false, networkProxy: options.proxy }
     tab.hasFingerprint = [...this.tabs.values()].some(entry => entry.view.webContents.session === tabSession && entry.hasFingerprint)
     this.trackTabIcon(tab)
     this.tabs.set(tab.id, tab)

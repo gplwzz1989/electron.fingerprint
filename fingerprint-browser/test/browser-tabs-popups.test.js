@@ -174,6 +174,34 @@ async function run () {
   assert.equal(fingerprintConfigs.at(-1)?.modules.canvas, false)
   await tabBrowser.close(ordinaryResult.tabId)
 
+  // 未绑定环境的授权：基线异常只警告，仍加载页面；其他标签和已绑定环境保持严格校验。
+  const originalSession = mockSessionInstance
+  for (const failure of [
+    { setFingerprintConfig: undefined },
+    { setFingerprintConfig () { throw new Error('测试：基线配置不可用') } },
+    { getFingerprintConfig () { return { id: 'existing-config' } } }
+  ]) {
+    mockSessionInstance = { ...originalSession, ...failure }
+    const authorization = await tabBrowser.openOrdinary('https://om.qq.com/', { kind: 'managed', authType: 'platform' })
+    const authorizationTab = tabBrowser.getTab(authorization.tabId)
+    assert.deepEqual(authorizationTab.view.webContents.loadedUrls, ['https://om.qq.com/'])
+    assert.equal(authorizationTab.error, '')
+    assert.match(authorizationTab.warning, /当前授权页面将继续加载/)
+    assert.equal(tabBrowser.snapshot().tabs.find(entry => entry.id === authorization.tabId).warning, authorizationTab.warning)
+    authorizationTab.view.webContents.emit('did-start-loading')
+    assert.match(authorizationTab.warning, /当前授权页面将继续加载/, '开始加载不能清除指纹警告')
+    assert.equal(authorizationTab.view.options.webPreferences.additionalArguments, undefined)
+    await tabBrowser.close(authorization.tabId)
+    await assert.rejects(tabBrowser.openEnvironment(mockEnv), /指纹|配置/, '已绑定指纹环境仍须中断打开')
+    await assert.rejects(tabBrowser.openOrdinary('https://om.qq.com/'), /指纹|配置/, '普通浏览标签不扩大放行范围')
+    await assert.rejects(tabBrowser.openOrdinary('https://om.qq.com/', { kind: 'managed', authType: 'platform', ownerEnvironmentId: mockEnv.id }), /指纹|配置/, '关联环境的授权不能放行')
+    tabBrowser.tabs.set('configured-session', { environmentId: mockEnv.id, view: { webContents: { session: mockSessionInstance } } })
+    await assert.rejects(tabBrowser.openOrdinary('https://om.qq.com/', { kind: 'managed', authType: 'platform', session: mockSessionInstance }), /指纹|配置/, '复用环境会话的授权不能绕过严格校验')
+    tabBrowser.tabs.delete('configured-session')
+    assert.equal(tabBrowser.tabs.size, 0)
+  }
+  mockSessionInstance = originalSession
+
   // 1. 打开环境标签
   const openResult = await tabBrowser.openEnvironment(mockEnv)
   assert.equal(openResult.tabId, 'env-1')
