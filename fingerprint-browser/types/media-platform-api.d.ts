@@ -1,7 +1,7 @@
 // media-platform-api/1 公共类型发布物，随能力协议版本同步。
 // 独立 Node 发布核心的公共数据契约；业务标识和客户端引用由接入层管理。
 
-export type ArticlePlatformKey = 'toutiaohao' | 'baijiahao' | 'zhihu' | 'qiehao' | 'souhuhao' | 'wangyihao';
+export type ArticlePlatformKey = 'wechat' | 'toutiaohao' | 'baijiahao' | 'zhihu' | 'qiehao' | 'souhuhao' | 'wangyihao';
 export type PlatformKey = 'douyin' | 'shipinhao' | 'kuaishou' | 'xiaohongshu' | 'weibo' | 'wechat' | 'bilibili' | ArticlePlatformKey;
 export type ContentType = 'dynamic' | 'article' | 'video';
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
