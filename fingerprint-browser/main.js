@@ -717,7 +717,11 @@ function registerIpc () {
         environmentId: req.environmentId,
         accountId: req.accountId,
         mode: req.mode || 'login',
-        task: req
+        task: req.task || req,
+        scope: req.scope,
+        resourceId: req.resourceId,
+        requestId: req.requestId,
+        envelope: req.envelope
       }
       platformRuntime ||= new PlatformRuntime(process.env.FP_PLATFORM_RUNTIME_DIR || path.join(process.resourcesPath, 'platform-runtime'))
       sessionObserver ||= new SessionObserver(tabBrowser)
@@ -1627,7 +1631,7 @@ function registerIpc () {
         if (!definition.origins.includes(currentOrigin)) throw new MediaClientError('AUTH_ORIGIN_MISMATCH', '请返回账号所属平台后再保存登录信息。')
         let accountInfoError = ''
         if (definition.accountInfo) {
-          const account = await platformRuntime.getAccountInfo({ platformKey: definition.key, contents, storage })
+          const account = await platformRuntime.getAccountInfo({ platformKey: definition.key, contents, storage, authorizationEntry: task?.authorizationEntry })
           identity = account?.ok ? account.identity : null
           accountInfoError = account?.error || ''
           if (!identity?.platformUserId && manual && !definition.useObservedIdentity) {

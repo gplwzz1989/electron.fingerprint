@@ -43,7 +43,8 @@ class PlatformRuntime {
     if (!request || typeof request.id !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(request.id) || !input.tabId) throw new ProfileValidationError('平台授权任务无效。')
     if (!['authorize', 'reauthorize', 'check'].includes(request.mode)) throw new ProfileValidationError('平台授权类型无效。')
     if (request.expectedUserId !== undefined && (typeof request.expectedUserId !== 'string' || request.expectedUserId.length > 256)) throw new ProfileValidationError('原账号身份无效。')
-    const platform = runtime.catalog.find(item => item.key === request.platformKey)
+    if (request.authorizationEntry && typeof runtime.resolveAuthorizationPlatform !== 'function') throw new ProfileValidationError('请更新平台能力包后选择授权入口。')
+    const platform = runtime.resolveAuthorizationPlatform ? runtime.resolveAuthorizationPlatform(request.platformKey, request.authorizationEntry) : runtime.catalog.find(item => item.key === request.platformKey)
     if (!platform) throw new ProfileValidationError('客户端能力包不支持此平台。')
     if (typeof input.tabId !== 'string' || !input.tabId) throw new ProfileValidationError('授权环境标签无效。')
     if (this.jobs.size >= 32) throw new ProfileValidationError('平台任务较多，请稍后重试。')
@@ -51,8 +52,9 @@ class PlatformRuntime {
     const task = { id: request.id, expiresAt: Date.now() + 15 * 60000, publicKey: keys.publicKey, mode: request.mode, platform }
     desktop.authorizeCapture = { platform, tabId: input.tabId, packageVersion: manifest.version, mode: request.mode, expectedUserId: request.expectedUserId || '' }
     if (typeof runtime.getAccountInfo === 'function' && desktop.readAccountSession) {
-      desktop.getAccountInfo = async ({ id }) => {
-        const result = await runtime.getAccountInfo({ platformKey: platform.key, ...await desktop.readAccountSession({ id }), signal: controller.signal })
+      desktop.getAccountInfo = async ({ id, platformKey = platform.key }) => {
+        if (platformKey !== platform.key && platformKey !== platform.authorizationTransition?.platformKey) throw new ProfileValidationError('授权步骤与当前平台不匹配。')
+        const result = await runtime.getAccountInfo({ platformKey, ...await desktop.readAccountSession({ id }), signal: controller.signal })
         if (result.ok && request.expectedUserId && result.identity.platformUserId !== request.expectedUserId) throw Object.assign(new Error('当前登录账号与原账号不一致，请使用原账号重新授权。'), { code: 'ACCOUNT_MISMATCH' })
         return result
       }
@@ -94,11 +96,11 @@ class PlatformRuntime {
     })
     return { id, version: manifest.version, tabId: input.tabId, environmentId: input.environmentId }
   }
-  async getAccountInfo ({ platformKey, contents, storage }) {
+  async getAccountInfo ({ platformKey, contents, storage, authorizationEntry }) {
     const { runtime } = await this.load()
     const platform = runtime.catalog.find(item => item.key === platformKey)
     if (!platform || typeof runtime.getAccountInfo !== 'function') return { ok: false, error: '请更新平台能力包后核验账号信息。' }
-    return runtime.getAccountInfo({ platformKey, ...await readAccountSession(contents, platform.origins, storage) })
+    return runtime.getAccountInfo({ platformKey, authorizationEntry, url: contents.getURL(), ...await readAccountSession(contents, platform.origins, storage) })
   }
   decryptCapture (envelope, privateKey, operationId) {
     try {
