@@ -131,6 +131,7 @@ export type Reply<T> = { ok: true; data: T } | { ok: false; error: MediaError };
 export type ExecutionState = 'queued' | 'running' | 'waiting-user' | 'reconciling'
   | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
 export interface PublishReceipt {
+  destination?: 'published' | 'draft';
   submission: 'accepted' | 'rejected' | 'unknown' | 'not-submitted';
   contentId?: string;
   references?: Array<{ kind: 'content' | 'draft' | 'submission' | 'media' | 'correlation'; id: string; idType: string }>;
