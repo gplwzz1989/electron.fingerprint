@@ -57,6 +57,8 @@
 
 ## 图文发布 JSAPI
 
+能力包 `0.4.44` 在既有 dynamic 任务中开放头条号微头条。images 仍为标准数组，实际能力声明 minItems=0 时可为空；网页按能力校验，客户端只执行已有数组与来源安全校验。平台草稿使用 destination=draft 及 toutiaohao.dynamic-draft 引用，正式作品使用官方 thread_id。按需图片读取属于包内部运行机制，不增加网页文件接口或客户端平台逻辑；桌面集成及移动端 SDK 检查不等同于真实账号和页面验收。
+
 能力包 `0.4.42` 新增 `ArticlePlatformKey=bilibili`，复用 `media-publish/1`、`media-publish-options/1` 和现有文章素材通道。辅助查询以 `contentType=article` 传递；草稿使用 `destination=draft` 与 `bilibili.article-draft` 引用，正式作品使用官方 aid。桌面只同步类型、透传参数并执行通用文件安全校验，不实现文章分类、定时或平台请求逻辑。
 
 客户端自 0.4.4 起保持下列方法名和单对象参数，支持 `contentType:'video'`，通用来源校验逐项检查 video 与主/横封面，并返回 `media-publish-video-input-v1` 承载标志；旧客户端缺少此标志时网页明确提示升级。URL 仍须属于固定首页来源且不能带自定义头/业务 Cookie，网页不能提交 file/bytes。`mediaProgress`、`processingStatus` 仅按白名单转发，平台实现由独立 Node 包提供。当前交付 0.4.5 同时修复执行子进程初始化失败后切换有效版本的等待，签名不变。完整协议及开发验收见[六平台视频发布协议与计划](../docs/六平台视频发布能力边界接口协议与开发计划.md)。
