@@ -1,5 +1,8 @@
 # Desktop Bridge 协议 v1
 
+视频封面可选字段 `content.covers.vertical` 使用与主封面、横封面相同的素材结构和来源策略。客户端声明 `media-publish-vertical-cover-v1` 前必须逐项校验该字段，可信子进程初始化时显式设置 `inputCapabilities: ['video-vertical-cover-v1']`；该配置不由网页传入，也不能通过运行中的执行配置放宽。旧客户端未启用时，新包默认拒绝此角色并将能力标记为不支持。字段不携带平台实现，平台是否开放仍由能力包裁决。
+
+
 小红书对外平台键统一为 `xiaohongshu`，私信与评论继续执行原主页协议接口。旧键 `xiaohongshuhome` 仅用于兼容历史账号、订阅与会话引用；保留原账号 ID。授权可传入 `authorizationEntry: home | creator`，主页登录后在同一隔离窗口进入创作者中心，按原小红书成功判据采集最终结果。两种入口均归属小红书账号。
 
 本协议以接口、HTTP 和 JSON 约定互通，不要求业务服务使用 Node.js，不要求引用本项目代码。0.2.0 起基座只暴露通用 `desktopBridge`，业务应用自行封装自己的 SDK。所有异步方法返回 `{ok:true,...}` 或 `{ok:false,error:"中文说明"}`。

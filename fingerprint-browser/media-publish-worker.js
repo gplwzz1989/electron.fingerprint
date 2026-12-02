@@ -211,6 +211,7 @@ class MediaPublishWorker {
     const entry = loaded
     if (entry.apiVersion !== input.apiVersion || entry.packageVersion !== input.version || typeof entry.createMediaPlatform !== 'function') throw new Error('模块版本不一致')
     this.service = entry.createMediaPlatform({
+      inputCapabilities: ['video-vertical-cover-v1'],
       ...(input.browserVerification ? { verifyPublication: (request                            , signal             ) => this.verify(request, signal) } : {}),
       state: { mode: 'file', directory: input.stateDirectory, encryptionKey: new Uint8Array(input.encryptionKey) },
       ...{ onInteractionAvailable: (notice                    ) => process.send?.({ type: 'interaction-available', ...notice }) },
@@ -245,4 +246,3 @@ class MediaPublishWorker {
 const worker = new MediaPublishWorker()
 process.on('message', value => { void worker.receive(value) })
 process.on('disconnect', () => { process.exit(0) })
-

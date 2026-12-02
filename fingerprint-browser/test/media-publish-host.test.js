@@ -54,6 +54,11 @@ test('视频与封面来源逐项校验，网页不能通过新分支读取本�
   const foreign = structuredClone(command)
   foreign.items[0].task.content.covers.primary.source.url = 'https://foreign.example/cover'
   await assert.rejects(host.submit(foreign), error => error.code === 'ASSET_INVALID')
+  const foreignVertical = structuredClone(command)
+  foreignVertical.items[0].task.content.covers.vertical = { source: { kind: 'url', url: 'https://foreign.example/vertical' } }
+  await assert.rejects(host.submit(foreignVertical), error => error.code === 'ASSET_INVALID')
+  foreignVertical.items[0].task.content.covers.vertical.source = { kind: 'file', path: 'C:/private-vertical.png' }
+  await assert.rejects(host.submit(foreignVertical), error => error.code === 'ASSET_INVALID')
   const local = structuredClone(command)
   local.items[0].task.content.video.source = { kind: 'file', path: 'C:/private-file.mp4' }
   await assert.rejects(host.submit(local), error => error.code === 'ASSET_INVALID')
@@ -62,6 +67,7 @@ test('视频与封面来源逐项校验，网页不能通过新分支读取本�
   // 授权受信任本地文件后，应正常放行直发
   host.allowLocalFile('C:/my-authorized-video.mp4')
   const authorizedLocal = structuredClone(command)
+  authorizedLocal.items[0].task.content.covers.vertical = source('vertical')
   authorizedLocal.items[0].task.content.video.source = { kind: 'file', path: 'C:/my-authorized-video.mp4' }
   const reply = await host.submit(authorizedLocal)
   assert.equal(reply.ok, true)

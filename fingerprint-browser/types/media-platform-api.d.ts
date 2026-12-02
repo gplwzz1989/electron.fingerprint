@@ -91,7 +91,7 @@ export interface VideoContent {
   title?: string;
   text: string;
   video: VideoInput;
-  covers: { primary: ImageInput; horizontal?: ImageInput };
+  covers: { primary: ImageInput; horizontal?: ImageInput; vertical?: ImageInput };
   tags?: string[];
   topics?: OptionRef[];
   music?: OptionRef;
@@ -254,6 +254,7 @@ export interface PublishVerificationRequest {
 }
 export interface PublishVerificationResult { session: PlatformSession }
 export interface MediaPlatformConfig {
+  inputCapabilities?: Array<'video-vertical-cover-v1'>;
   verifyPublication?: (request: PublishVerificationRequest, signal: AbortSignal) => Promise<PublishVerificationResult>;
   execution?: Partial<MediaExecutionConfig>;
   state?: { mode: 'memory' } | { mode: 'file'; directory: string; encryptionKey: Uint8Array };

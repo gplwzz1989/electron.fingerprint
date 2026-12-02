@@ -106,7 +106,7 @@ class MediaPublishHost {
   async capabilities(input                                                        )                   {
     const result = await this.core().call({ operation: 'getCapabilities', payload: input })
     if (!result.ok) return this.reply(result)
-    return { ok: true, data: { ...result.data, clientId: this.state?.clientId, clientCapabilities: ['media-publish-video-input-v1', 'media-publish-local-file-v1', 'media-publish-article-v1'], runtime: this.runtime?.current, update: this.packages?.state } }
+    return { ok: true, data: { ...result.data, clientId: this.state?.clientId, clientCapabilities: ['media-publish-video-input-v1', 'media-publish-vertical-cover-v1', 'media-publish-local-file-v1', 'media-publish-article-v1'], runtime: this.runtime?.current, update: this.packages?.state } }
   }
 
   async submit(input             )                   {
@@ -185,7 +185,7 @@ class MediaPublishHost {
       assets = task.content.images
     } else if (task.contentType === 'video') {
       if (!task.content?.video || !task.content.covers?.primary) throw new MediaClientError('INVALID_ARGUMENT', '发布任务缺少视频或主封面。')
-      assets = [task.content.video, task.content.covers.primary, ...(task.content.covers.horizontal ? [task.content.covers.horizontal] : [])]
+      assets = [task.content.video, task.content.covers.primary, ...(task.content.covers.horizontal ? [task.content.covers.horizontal] : []), ...(task.content.covers.vertical ? [task.content.covers.vertical] : [])]
     } else if (task.contentType === 'article') {
       if (!task.content?.title || typeof task.content.title !== 'string') throw new MediaClientError('INVALID_ARGUMENT', '文章标题不能为空。')
       if (!task.content?.content || typeof task.content.content !== 'string') throw new MediaClientError('INVALID_ARGUMENT', '文章内容不能为空。')
