@@ -98,7 +98,7 @@ export interface VideoContent {
   location?: OptionRef;
 }
 export interface VideoPublishTaskV1 extends Omit<DynamicPublishTaskV1, 'platformKey' | 'contentType' | 'content'> {
-  platformKey: Exclude<PlatformKey, 'wechat'>;
+  platformKey: PlatformKey;
   contentType: 'video';
   content: VideoContent;
 }
