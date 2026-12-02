@@ -6,6 +6,8 @@
 
 ## 固定首页接口
 
+发布验证不新增固定首页 JSAPI。能力包 0.4.39 的 `verifyPublication` 执行器和 `verifyBrowserPublication` 导出仅用于可信 Node 子进程与桌面主进程的私有通道，绑定活动 jobId、taskId 及当前能力版本；网页不能传入验证代码、能力包路径、原草稿参数或验证 Cookie。主进程只做加载与摘要校验，平台判据、原稿保护、浏览器动作和资源清理由能力包完成。自动验证不可用时保留既有人工恢复，SaaS 公开事件继续脱敏。
+
 ### 独立平台能力宿主
 
 0.4.0 起客户端声明 `platform-runtime-v3`。仅固定首页可调用 `platformStatus()`、`startPlatformTask({task,scope,resourceId})`、`pollPlatformTask({id})` 和 `cancelPlatformTask({id})`。授权开始后，客户端按团队与环境标识查找本机已打开过的环境；新授权创建独立本机环境，重新授权和检测复用原环境会话。客户端从能力包读取平台入口和规则并执行登录、身份识别与会话采集。轮询通过 JSAPI 将采集结果返回网页；网页仅在客户端确认授权成功后才调用 SaaS 保存接口。取消、页面关闭或主文档导航会结束客户端任务，失败和取消不调用 SaaS 授权接口，也不写入服务端授权数据。

@@ -15,6 +15,7 @@ const operations = ['getCapabilities', 'submitPublish', 'queryPublishOptions', '
 
 
 class MediaPublishWorker {
+                   verifications = new Map                                                                                                  ()
           service
           initializing = false
           generators
@@ -52,6 +53,13 @@ class MediaPublishWorker {
   }
 
   async receive(value         )                {
+    if (value && typeof value === 'object' && 'type' in value && value.type === 'verification-reply' && 'id' in value && typeof value.id === 'string') {
+      const pending = this.verifications.get(value.id)
+      if (!pending) return
+      if ('result' in value && value.result && typeof value.result === 'object' && 'ok' in value.result && value.result.ok === true && 'data' in value.result && value.result.data && typeof value.result.data === 'object' && 'session' in value.result.data) pending.resolve(value.result.data                             )
+      else pending.reject(new Error('平台自动验证未完成。'))
+      return
+    }
     const request = value
     if (!request || typeof request.id !== 'string' || typeof request.operation !== 'string') return
     try {
@@ -203,12 +211,34 @@ class MediaPublishWorker {
     const entry = loaded
     if (entry.apiVersion !== input.apiVersion || entry.packageVersion !== input.version || typeof entry.createMediaPlatform !== 'function') throw new Error('模块版本不一致')
     this.service = entry.createMediaPlatform({
+      ...(input.browserVerification ? { verifyPublication: (request                            , signal             ) => this.verify(request, signal) } : {}),
       state: { mode: 'file', directory: input.stateDirectory, encryptionKey: new Uint8Array(input.encryptionKey) },
       ...{ onInteractionAvailable: (notice                    ) => process.send?.({ type: 'interaction-available', ...notice }) },
       onEvent: (event           ) => { process.send?.({ type: 'event', event }) }
     })
     for (const operation of operations) if (typeof this.service[operation] !== 'function') throw new Error('模块接口不完整')
     return { ok: true, data: { apiVersion: entry.apiVersion, packageVersion: entry.packageVersion } }
+  }
+
+          async verify(request                            , signal             )                                     {
+    signal.throwIfAborted()
+    if (!process.connected || this.verifications.has(request.requestId)) throw new Error('平台验证通道不可用。')
+    let timer
+    const cancel = () => {
+      process.send?.({ type: 'verification-cancel', id: request.requestId })
+      this.verifications.get(request.requestId)?.reject(new Error('平台验证已取消或超时。'))
+    }
+    try {
+      return await new Promise                           ((resolve, reject) => {
+        this.verifications.set(request.requestId, { resolve, reject })
+        signal.addEventListener('abort', cancel, { once: true })
+        timer = setTimeout(cancel, 75000)
+        process.send?.({ type: 'verification-request', request }, undefined, undefined, error => { if (error) cancel() })
+        if (signal.aborted) cancel()
+      })
+    } finally {
+      clearTimeout(timer); signal.removeEventListener('abort', cancel); this.verifications.delete(request.requestId)
+    }
   }
 }
 

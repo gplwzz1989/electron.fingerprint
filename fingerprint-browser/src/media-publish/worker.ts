@@ -1,4 +1,4 @@
-import type { MediaPlatformConfig, MediaPlatformService, TaskEvent } from '../../types/media-platform-api'
+import type { MediaPlatformConfig, MediaPlatformService, PublishVerificationRequest, PublishVerificationResult, TaskEvent } from '../../types/media-platform-api'
 
 const fs: typeof import('node:fs') = require('node:fs')
 const crypto: typeof import('node:crypto') = require('node:crypto')
@@ -11,9 +11,10 @@ type AiFunction = (input: { cookie: string; prompt: string; timeoutMs: number; s
 type ConversationDeleteFunction = (input: { cookie: string; conversationId: string; timeoutMs: number; userAgent?: string }) => Promise<unknown>
 interface ChatGPTImagePayload { id: string; mimeType: string; width: number; height: number; base64: string }
 interface ChatGPTResultPayload { platform?: string; kind?: string; text?: string; replyText?: string; conversation?: { id: string }; images?: ChatGPTImagePayload[] }
-interface Initialization { directory: string; entry: { file: string; sha256: string; bytes: number }; version: string; apiVersion: string; stateDirectory: string; encryptionKey: Uint8Array }
+interface Initialization { directory: string; entry: { file: string; sha256: string; bytes: number }; version: string; apiVersion: string; stateDirectory: string; encryptionKey: Uint8Array; browserVerification?: boolean }
 
 class MediaPublishWorker {
+  private readonly verifications = new Map<string, { resolve: (result: PublishVerificationResult) => void; reject: (error: Error) => void }>()
   private service?: MediaPlatformService
   private initializing = false
   private generators?: Partial<Record<'text' | 'image' | 'music' | 'article', AiFunction>>
@@ -51,6 +52,13 @@ class MediaPublishWorker {
   }
 
   async receive(value: unknown): Promise<void> {
+    if (value && typeof value === 'object' && 'type' in value && value.type === 'verification-reply' && 'id' in value && typeof value.id === 'string') {
+      const pending = this.verifications.get(value.id)
+      if (!pending) return
+      if ('result' in value && value.result && typeof value.result === 'object' && 'ok' in value.result && value.result.ok === true && 'data' in value.result && value.result.data && typeof value.result.data === 'object' && 'session' in value.result.data) pending.resolve(value.result.data as PublishVerificationResult)
+      else pending.reject(new Error('平台自动验证未完成。'))
+      return
+    }
     const request = value as WorkerRequest | null
     if (!request || typeof request.id !== 'string' || typeof request.operation !== 'string') return
     try {
@@ -202,12 +210,34 @@ class MediaPublishWorker {
     const entry = loaded as { apiVersion?: string; packageVersion?: string; createMediaPlatform?: (config: MediaPlatformConfig) => MediaPlatformService }
     if (entry.apiVersion !== input.apiVersion || entry.packageVersion !== input.version || typeof entry.createMediaPlatform !== 'function') throw new Error('模块版本不一致')
     this.service = entry.createMediaPlatform({
+      ...(input.browserVerification ? { verifyPublication: (request: PublishVerificationRequest, signal: AbortSignal) => this.verify(request, signal) } : {}),
       state: { mode: 'file', directory: input.stateDirectory, encryptionKey: new Uint8Array(input.encryptionKey) },
       ...{ onInteractionAvailable: (notice: {streamKey:string}) => process.send?.({ type: 'interaction-available', ...notice }) },
       onEvent: (event: TaskEvent) => { process.send?.({ type: 'event', event }) }
     })
     for (const operation of operations) if (typeof this.service[operation] !== 'function') throw new Error('模块接口不完整')
     return { ok: true, data: { apiVersion: entry.apiVersion, packageVersion: entry.packageVersion } }
+  }
+
+  private async verify(request: PublishVerificationRequest, signal: AbortSignal): Promise<PublishVerificationResult> {
+    signal.throwIfAborted()
+    if (!process.connected || this.verifications.has(request.requestId)) throw new Error('平台验证通道不可用。')
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const cancel = () => {
+      process.send?.({ type: 'verification-cancel', id: request.requestId })
+      this.verifications.get(request.requestId)?.reject(new Error('平台验证已取消或超时。'))
+    }
+    try {
+      return await new Promise<PublishVerificationResult>((resolve, reject) => {
+        this.verifications.set(request.requestId, { resolve, reject })
+        signal.addEventListener('abort', cancel, { once: true })
+        timer = setTimeout(cancel, 75000)
+        process.send?.({ type: 'verification-request', request }, undefined, undefined, error => { if (error) cancel() })
+        if (signal.aborted) cancel()
+      })
+    } finally {
+      clearTimeout(timer); signal.removeEventListener('abort', cancel); this.verifications.delete(request.requestId)
+    }
   }
 }
 

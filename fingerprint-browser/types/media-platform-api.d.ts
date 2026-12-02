@@ -241,7 +241,20 @@ export interface MediaPlatformService {
     Promise<Reply<{ revision: number }>>;
   dispose(input: { mode: 'drain' | 'cancel' }): Promise<Reply<{ disposed: boolean }>>;
 }
+// 仅供能力包与可信浏览器执行进程之间传递，不进入网页事件或 SaaS 业务持久化。
+export interface PublishVerificationRequest {
+  requestId: string;
+  jobId: string;
+  taskId: string;
+  platformKey: PlatformKey;
+  contentType: ContentType;
+  context: PlatformContext & { expectedUserId: string };
+  response: JsonValue;
+  params: JsonObject;
+}
+export interface PublishVerificationResult { session: PlatformSession }
 export interface MediaPlatformConfig {
+  verifyPublication?: (request: PublishVerificationRequest, signal: AbortSignal) => Promise<PublishVerificationResult>;
   execution?: Partial<MediaExecutionConfig>;
   state?: { mode: 'memory' } | { mode: 'file'; directory: string; encryptionKey: Uint8Array };
   onEvent?: (event: TaskEvent) => void | Promise<void>;

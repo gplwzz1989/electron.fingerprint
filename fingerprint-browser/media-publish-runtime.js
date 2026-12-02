@@ -5,6 +5,7 @@
 const { fork }                                      = require('node:child_process')
 const crypto                               = require('node:crypto')
 const path                             = require('node:path')
+const fs                           = require('node:fs')
 
 
 
@@ -18,6 +19,8 @@ const path                             = require('node:path')
 
 
 class MediaNodeRuntime {
+                   verifications = new Map                                                                    ()
+          verificationModule
                    stateDirectory
                    encryptionKey
                    onEvent
@@ -47,7 +50,7 @@ class MediaNodeRuntime {
     if (this.stopping) throw new Error('发布执行层正在退出。')
     if (this.release?.manifest.entry.sha256 === input.manifest.entry.sha256 && this.available) return
     this.candidate = input
-    if (!this.activeJobs.size && !this.subscriptions.size && !this.pending.size) await this.activate()
+    if (!this.activeJobs.size && !this.subscriptions.size && !this.pending.size && !this.verifications.size) await this.activate()
   }
 
   async call                         (input                                                                   )                                                        {
@@ -72,6 +75,8 @@ class MediaNodeRuntime {
     try {
       if (this.available) await this.rpc({ operation: 'dispose', payload: input, timeoutMs: input.mode === 'drain' ? 1800000 : 20000 })
     } finally {
+      for (const item of this.verifications.values()) item.controller.abort()
+      await Promise.allSettled([...this.verifications.values()].map(item => item.completion))
       const child = this.child
       child?.kill()
       if (child) this.disconnected(child)
@@ -132,11 +137,12 @@ class MediaNodeRuntime {
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'advanced', windowsHide: true
       })
       this.child = child
-      child.on('message', value => this.receive(value))
+      child.on('message', value => this.receive(value, child, candidate))
       child.on('error', () => this.disconnected(child))
       child.on('exit', () => this.disconnected(child))
       const initialized = await this.rpc({ operation: 'initialize', payload: {
-        ...candidate, ...candidate.manifest, stateDirectory: this.stateDirectory, encryptionKey: this.encryptionKey
+        ...candidate, ...candidate.manifest, stateDirectory: this.stateDirectory, encryptionKey: this.encryptionKey,
+        browserVerification: Boolean(process.versions.electron && (process                                      ).type === 'browser')
       } })
       if (!initialized.ok) { child.kill(); throw new Error(initialized.error.message) }
       this.release = candidate
@@ -147,8 +153,14 @@ class MediaNodeRuntime {
     return this.switching
   }
 
-          receive(value         )       {
+          receive(value         , child = this.child, release = this.release)       {
+    if (!child || child !== this.child) return
     if (!value || typeof value !== 'object') return
+    if ('type' in value && value.type === 'verification-cancel' && 'id' in value && typeof value.id === 'string') { this.verifications.get(value.id)?.controller.abort(); return }
+    if ('type' in value && value.type === 'verification-request' && 'request' in value) {
+      void this.verify(value.request, child, release)
+      return
+    }
     const message = value
     if (message.type === 'interaction-available' && 'streamKey' in value && typeof value.streamKey === 'string') { this.onInteractionAvailable?.(value.streamKey); return }
     if (message.type === 'ai-event' && typeof message.id === 'string') { this.pending.get(message.id)?.onAiEvent?.(message.event); return }
@@ -197,6 +209,7 @@ class MediaNodeRuntime {
     if (!this.stopping && !this.switching && this.release) this.candidate = this.release
     this.activeJobs.clear()
     this.subscriptions.clear()
+    for (const item of this.verifications.values()) item.controller.abort()
     for (const call of this.pending.values()) {
       clearTimeout(call.timer)
       call.reject(new Error('发布执行进程已退出，请先核对任务状态。'))
@@ -218,7 +231,45 @@ class MediaNodeRuntime {
   }
 
           activateWhenIdle()       {
-    if (!this.stopping && this.candidate && !this.switching && !this.activeJobs.size && !this.subscriptions.size && !this.pending.size) void this.activate().catch(() => {})
+    if (!this.stopping && this.candidate && !this.switching && !this.activeJobs.size && !this.subscriptions.size && !this.pending.size && !this.verifications.size) void this.activate().catch(() => {})
+  }
+
+          async verify(value         , child              , release              )                {
+    const request = value
+    if (!request || typeof request.requestId !== 'string') return
+    if (this.verifications.has(request.requestId)) return
+    const reply = (result                                  ) => {
+      if (child === this.child && child.connected) {
+        try { child.send({ type: 'verification-reply', id: request.requestId, result }, () => {}) } catch { /* 子进程退出后不再投递验证结果。 */ }
+      }
+    }
+    if (this.stopping || !release || !this.activeJobs.has(request.jobId) || typeof request.taskId !== 'string' || this.verifications.size) {
+      reply({ ok: false, error: { code: 'USER_ACTION_REQUIRED', message: '自动验证当前不可用，请在账号环境中继续验证。', retryable: false } }); return
+    }
+    const controller = new AbortController()
+    const completion = Promise.resolve().then(async () => {
+      try {
+        if (JSON.stringify(request).length > 8 * 1024 * 1024) throw new Error('验证参数过大')
+        const manifest = release.manifest, file = path.resolve(release.directory, manifest.entry.file)
+        if (!/^[a-zA-Z0-9._-]+\.cjs$/.test(manifest.entry.file) || path.dirname(file) !== path.resolve(release.directory) || !Number.isSafeInteger(manifest.entry.bytes) || manifest.entry.bytes > 16 * 1024 * 1024 || fs.statSync(file).size !== manifest.entry.bytes) throw new Error('入口无效')
+        const bytes = fs.readFileSync(file)
+        if (crypto.createHash('sha256').update(bytes).digest('hex') !== manifest.entry.sha256) throw new Error('摘要不一致')
+        if (this.verificationModule?.sha256 !== manifest.entry.sha256) {
+          delete require.cache[require.resolve(file)]
+          const loaded = require(file)
+          if (loaded.apiVersion !== manifest.apiVersion || loaded.packageVersion !== manifest.version || typeof loaded.verifyBrowserPublication !== 'function') throw new Error('模块不支持验证')
+          this.verificationModule = { sha256: manifest.entry.sha256, execute: loaded.verifyBrowserPublication }
+        }
+        controller.signal.throwIfAborted()
+        const verifier = this.verificationModule
+        if (!verifier) throw new Error('模块不支持验证')
+        const data = await verifier.execute({ request, signal: controller.signal })
+        controller.signal.throwIfAborted()
+        reply({ ok: true, data })
+      } catch { reply({ ok: false, error: { code: 'USER_ACTION_REQUIRED', message: '自动发布验证未完成，请在账号环境中继续验证。', retryable: false } }) }
+    }).finally(() => { this.verifications.delete(request.requestId); this.activateWhenIdle() })
+    this.verifications.set(request.requestId, { controller, completion })
+    await completion
   }
 }
 

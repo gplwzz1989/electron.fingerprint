@@ -3,6 +3,35 @@ const assert = require('node:assert/strict')
 const { MediaPublishHost } = require('../media-publish-host')
 const { MediaNodeRuntime } = require('../media-publish-runtime')
 
+for (const scenario of ['success', 'cancel', 'bad-hash', 'stale']) test(`私有验证通道校验版本与活动任务并支持取消：${scenario}`, { skip: !process.env.MEDIA_NODE_TEST_RELEASE }, async () => {
+  // 明确的进程边界夹具：不打开平台页面，不使用真实账号；文件完整性仍核验实际构建包。
+  const fs = require('node:fs'), path = require('node:path')
+  const directory = process.env.MEDIA_NODE_TEST_RELEASE
+  const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'node-manifest.json'), 'utf8'))
+  const replies = [], events = [], child = { connected: true, send: value => replies.push(value), kill() {} }
+  const runtime = new MediaNodeRuntime({ stateDirectory: 'unused-test-state', encryptionKey: new Uint8Array(32), onEvent: event => events.push(event) })
+  runtime.child = child; runtime.activeJobs.set('job', 1)
+  let calls = 0, entered
+  const started = new Promise(resolve => { entered = resolve })
+  runtime.verificationModule = { sha256: manifest.entry.sha256, execute: async ({ request, signal }) => {
+    calls++; assert.equal(request.params.private, 'secret'); entered()
+    if (scenario === 'cancel') return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(new Error('离线取消')), { once: true }))
+    return { session: request.context.session }
+  } }
+  const request = { requestId: 'private-request', jobId: 'job', taskId: 'task', platformKey: 'weibo', contentType: 'article', params: { private: 'secret' }, response: { code: -110 }, context: { expectedUserId: '123', session: { cookies: [{ name: 'SUB', value: 'offline-only', domain: '.weibo.com' }] } } }
+  try {
+    const release = { directory, manifest: scenario === 'bad-hash' ? { ...manifest, entry: { ...manifest.entry, sha256: '0'.repeat(64) } } : manifest }
+    runtime.receive({ type: 'verification-request', request }, scenario === 'stale' ? { ...child } : child, release)
+    if (scenario === 'success') runtime.receive({ type: 'verification-request', request }, child, release)
+    if (scenario === 'cancel') { await started; runtime.receive({ type: 'verification-cancel', id: request.requestId }, child, release) }
+    await Promise.all([...runtime.verifications.values()].map(item => item.completion))
+    assert.equal(calls, scenario === 'success' || scenario === 'cancel' ? 1 : 0)
+    assert.equal(replies.length, scenario === 'stale' ? 0 : 1)
+    if (replies.length) { assert.equal(replies[0].type, 'verification-reply'); assert.equal(replies[0].result.ok, scenario === 'success') }
+    assert.equal(events.length, 0); assert.equal(runtime.verifications.size, 0)
+  } finally { await runtime.dispose({ mode: 'cancel' }) }
+})
+
 test('服务端已组装但尚未交给包的任务返回待提交，跨来源任务仍拒绝读取', async () => {
   const host = new MediaPublishHost({ homeUrl: 'https://workspace.example/', getHome: () => null })
   const reply = await host.read({ taskIds: ['prepared-task'] })
