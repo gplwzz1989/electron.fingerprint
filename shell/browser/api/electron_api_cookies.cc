@@ -396,9 +396,8 @@ v8::Local<v8::Promise> Cookies::Set(v8::Isolate* isolate,
   }
 
   net::CookieOptions options;
-  if (http_only) {
-    options.set_include_httponly();
-  }
+  // 宿主写入允许覆盖已有 HttpOnly Cookie，目标 Cookie 仍保留调用方指定的属性。
+  options.set_include_httponly();
   options.set_same_site_cookie_context(
       net::CookieOptions::SameSiteCookieContext::MakeInclusive());
 

@@ -752,8 +752,10 @@ class TabBrowser {
     if (sessionSnapshot) {
       try {
         restore = await restoreSessionSnapshot(contents, sessionSnapshot, { dataDir })
+        if (restore.warning) warning = [warning, restore.warning].filter(Boolean).join('；')
       } catch (err) {
-        console.warn('[会话恢复] 初始化恢复失败，跳过恢复直接打开:', err?.message || err)
+        warning = [warning, '部分登录信息未能恢复，账号页面已打开，请刷新或重新授权。'].filter(Boolean).join('；')
+        console.warn('[会话恢复] 初始化恢复未完成，继续打开账号。')
       }
     }
     this.trackTabIcon(tab)

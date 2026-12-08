@@ -38,13 +38,13 @@ function fixture (currentIdentity = '123456', platformKey = 'wechat') {
   return { save: sandbox.saveTabAuth, messages, tab, contents, storageKeys, queries: () => queries }
 }
 
-test('已有账号保存前重新核验身份，筛选来源并返回最新资料', async () => {
+test('已有账号保存前重新核验身份，完整采集 Cookie 并返回最新资料', async () => {
   const state = fixture()
   const result = await state.save('test-tab', true)
   assert.equal(result.ok, true)
   assert.equal(result.data.manual, true)
   assert.equal(result.data.identity.name, '最新资料')
-  assert.equal(result.data.cookies.length, 1)
+  assert.equal(result.data.cookies.length, 2)
   assert.equal(Object.values(result.data.storage).flatMap(values => Object.keys(values)).length, 0)
   assert(!JSON.stringify(result.data.storage).includes('excluded'))
   assert.equal(state.messages.length, 1)
@@ -69,7 +69,7 @@ test('哔哩账号保存使用能力包重新核验，失效或切换 UID 时拒
   assert.equal(state.queries(), 1)
   assert.equal(result.data.platformKey, 'bilibili')
   assert.equal(result.data.identity.name, '最新哔哩资料')
-  assert.equal(result.data.cookies.length, 1)
+  assert.equal(result.data.cookies.length, 2)
   assert.equal(result.data.cookies[0].domain, '.bilibili.com')
   assert.equal(state.messages.length, 1)
   for (const id of ['654321', '']) {
@@ -89,7 +89,7 @@ test('X 已授权标签自动保存只推送当前 UID 匹配的会话', async (
   ])
   assert.equal(saved.ok, true)
   assert.equal(saved.data.identity.name, '最新 X 资料')
-  assert.deepEqual(Array.from(saved.data.cookies, item => item.domain), ['.x.com'])
+  assert.deepEqual(Array.from(saved.data.cookies, item => item.domain), ['.x.com', 'other.test'])
   assert.equal(same.messages.length, 1)
   assert.equal(differentAccount, null)
   assert.equal(missingSession, null)

@@ -196,7 +196,7 @@ test('页面加载完成后再采集并加密，保留安全属性且不修改�
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(envelope.iv, 'base64'))
     decipher.setAAD(Buffer.from(state.input.operationId)); decipher.setAuthTag(Buffer.from(envelope.tag, 'base64'))
     const payload = JSON.parse(Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext, 'base64')), decipher.final()]).toString())
-    assert.deepEqual(payload.cookies, [cookie])
+    assert.deepEqual(payload.cookies, [cookie, { name: 'other', value: 'excluded', domain: 'other.example' }])
     assert.equal(cookie.httpOnly, true); assert.equal(cookie.secure, true)
   } finally { await state.observer.close(state.owner, id) }
 })
@@ -244,7 +244,7 @@ test('账号查询仅在受信内部读取当前 Session Cookie，并沿用该 S
   const metadata = await state.observer.read(state.owner, { id })
   assert(!JSON.stringify(metadata).includes('isolated-secret'))
   const account = await state.observer.accountSession(state.owner, { id })
-  assert.equal(account.cookies.length, 1)
+  assert.equal(account.cookies.length, 2)
   assert.equal(account.url, 'https://example.com/account')
   assert.equal((await account.request({ url: 'https://example.com/account', headers: {} })).body, '账号核验响应')
   await assert.rejects(account.request({ url: 'https://other.test/account', headers: {} }), /来源无效/)

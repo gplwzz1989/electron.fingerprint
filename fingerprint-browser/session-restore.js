@@ -18,8 +18,7 @@ function validateSessionSnapshot (snapshot) {
     if (cookie.partitionKey !== undefined && cookie.partitionKey !== null) fail()
     const domainCookie = cookie.domain.startsWith('.')
     const domain = cookie.domain.replace(/^\./, '').toLowerCase()
-    const origin = origins.find(value => { const host = new URL(value).hostname; return host === domain || domainCookie && host.endsWith('.' + domain) })
-    if (!origin || !domain.includes('.') && domain !== 'localhost' || cookie.path !== undefined && (typeof cookie.path !== 'string' || !cookie.path.startsWith('/')) || cookie.expirationDate !== undefined && !Number.isFinite(cookie.expirationDate)) fail()
+    if (!/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(domain) || !domain.includes('.') && domain !== 'localhost' || cookie.path !== undefined && (typeof cookie.path !== 'string' || !cookie.path.startsWith('/')) || cookie.expirationDate !== undefined && !Number.isFinite(cookie.expirationDate)) fail()
     if (cookie.sameSite !== undefined && !['unspecified', 'no_restriction', 'lax', 'strict'].includes(cookie.sameSite)) fail()
     for (const key of ['secure', 'httpOnly', 'hostOnly']) if (cookie[key] !== undefined && typeof cookie[key] !== 'boolean') fail()
     const path = cookie.path || '/'
@@ -39,18 +38,16 @@ function validateSessionSnapshot (snapshot) {
   return { format: snapshot.format, origins, cookies, storage, version: snapshot.version }
 }
 
-// 只在新打开的目标会话中恢复；平台规则与账号含义由密文生产方决定。
+// 每次打开目标会话均恢复保存的凭据；平台规则与账号含义由密文生产方决定。
 async function restoreSessionSnapshot (contents, snapshot, { dataDir } = {}) {
   const markerFile = dataDir && snapshot.version !== undefined ? path.join(dataDir, 'session-restore-version.json') : null
-  let prior = null
-  if (markerFile) {
-    try { prior = JSON.parse(await fs.readFile(markerFile, 'utf8')) } catch {}
-    if (prior?.version === snapshot.version && prior.complete === true) return { verify: async () => {}, cleanup: async () => {}, reused: true }
-    if (typeof prior?.version === 'number' && typeof snapshot.version === 'number' && snapshot.version < prior.version) {
-      // 本机版本较新，静默保留本机登录状态，直接打开页面，绝不抛错阻断
-      return { verify: async () => {}, cleanup: async () => {}, reused: true }
-    }
+  // 复用标签先停止旧页面，避免平台脚本在恢复过程中改写登录信息。
+  if (/^https?:/.test(contents.getURL())) {
+    contents.stop()
+    await contents.loadURL('about:blank')
   }
+  // 本机版本较新也不能据此保留旧登录状态；每次打开均以本次取得的服务端快照覆盖。
+  let cookieComplete = true
   let persistPromise
   const persist = () => {
     // 加载事件与打开账号流程可能同时校验；同一版本只写一次，避免 Windows 并发替换文件失败。
@@ -60,7 +57,7 @@ async function restoreSessionSnapshot (contents, snapshot, { dataDir } = {}) {
   const persistVersion = async () => {
     if (!markerFile) return
     const temporary = markerFile + '.' + randomUUID() + '.tmp'
-    await fs.writeFile(temporary, JSON.stringify({ version: snapshot.version, complete: true }), { encoding: 'utf8', mode: 0o600 })
+    await fs.writeFile(temporary, JSON.stringify({ version: snapshot.version, complete: cookieComplete }), { encoding: 'utf8', mode: 0o600 })
     await fs.rename(temporary, markerFile)
   }
   const logCookieFailure = (message, error, index) => {
@@ -68,13 +65,53 @@ async function restoreSessionSnapshot (contents, snapshot, { dataDir } = {}) {
     const reasons = String(error?.message || '').match(/\bEXCLUDE_[A-Z_]+\b/g) || []
     try { console.warn(message, { index, reasons: [...new Set(reasons)] }) } catch { /* 保留失败事实，不输出任何 Cookie 值。 */ }
   }
-  // 与 desktop 一致逐条尽力恢复；单条失败不撤销已写入项，也不阻止后续 Cookie 与账号页面打开。
+  // 每条 Cookie 必须实际写入；HttpOnly 覆盖冲突通过宿主调试通道精确重写，不清空其他 Cookie。
   for (const [index, cookie] of snapshot.cookies.entries()) {
-    try { await contents.session.cookies.set(cookie) } catch (error) { logCookieFailure('[会话恢复] Cookie 写入失败，已跳过并继续。', error, index) }
+    try {
+      try { await contents.session.cookies.set(cookie) } catch (error) {
+        if (!/EXCLUDE_OVERWRITE_HTTP_ONLY/.test(String(error?.message || ''))) throw error
+        if (!contents.getURL()) await contents.loadURL('about:blank')
+        const attached = !contents.debugger.isAttached()
+        try {
+          if (attached) contents.debugger.attach('1.3')
+          // 调试协议会将 HTTPS 写入来源自动标为 Secure；非安全 Cookie 使用 HTTP 来源保持属性。
+          const parameters = { ...cookie, url: cookie.secure ? cookie.url : cookie.url.replace(/^https:/, 'http:') }
+          delete parameters.expirationDate
+          if (cookie.expirationDate !== undefined) parameters.expires = cookie.expirationDate
+          if (cookie.sameSite === 'unspecified') delete parameters.sameSite
+          else if (cookie.sameSite) parameters.sameSite = { no_restriction: 'None', lax: 'Lax', strict: 'Strict' }[cookie.sameSite]
+          const result = await contents.debugger.sendCommand('Network.setCookie', parameters)
+          if (result.success !== true) throw new Error('Cookie 写入未成功')
+        } finally {
+          if (attached && !contents.isDestroyed() && contents.debugger.isAttached()) contents.debugger.detach()
+        }
+      }
+    } catch (error) {
+      cookieComplete = false
+      logCookieFailure('[会话恢复] Cookie 写入失败，继续恢复其他条目并打开账号。', error, index)
+    }
   }
-  try { await contents.session.cookies.flushStore() } catch (error) { logCookieFailure('[会话恢复] Cookie 持久化未完成，继续打开账号。', error) }
+  try {
+    const saved = await contents.session.cookies.get({})
+    for (const cookie of snapshot.cookies) {
+      const domain = cookie.domain || new URL(cookie.url).hostname
+      const actual = saved.find(item => item.name === cookie.name && item.domain === domain && item.path === cookie.path)
+      if (!actual || actual.value !== cookie.value || actual.secure !== cookie.secure || actual.httpOnly !== cookie.httpOnly ||
+          cookie.sameSite !== undefined && actual.sameSite !== cookie.sameSite ||
+          cookie.expirationDate !== undefined && Math.abs((actual.expirationDate ?? 0) - cookie.expirationDate) > 1) {
+        console.warn('[会话恢复] Cookie 读回不一致。', { index: snapshot.cookies.indexOf(cookie), missing: !actual, valueMatches: actual?.value === cookie.value, secure: actual?.secure, httpOnly: actual?.httpOnly, sameSite: actual?.sameSite, expirationMatches: Math.abs((actual?.expirationDate ?? 0) - (cookie.expirationDate ?? 0)) <= 1 })
+        cookieComplete = false
+      }
+    }
+    await contents.session.cookies.flushStore()
+  } catch (error) {
+    cookieComplete = false
+    logCookieFailure('[会话恢复] Cookie 校验或持久化未完成，继续打开账号。', error)
+  }
+  const warning = cookieComplete ? '' : '部分登录信息未能恢复，账号页面已打开，请刷新或重新授权。'
+  if (!cookieComplete) await persist().catch(() => {})
   const pending = new Set(Object.keys(snapshot.storage || {}))
-  if (!pending.size) return { verify: persist, cleanup: async () => {} }
+  if (!pending.size) return { verify: persist, cleanup: async () => {}, warning }
   // 新建 WebContents 尚无渲染目标时先初始化空白文档，不向平台发送未恢复的请求。
   if (!contents.getURL()) await contents.loadURL('about:blank')
   const marker = '__desktop_restore_' + randomUUID().replaceAll('-', '')
@@ -114,11 +151,11 @@ async function restoreSessionSnapshot (contents, snapshot, { dataDir } = {}) {
     await contents.debugger.sendCommand('Page.enable')
     const source = `(() => { const data=${JSON.stringify(snapshot.storage)}; const values=data[location.origin]; if(!values || localStorage.getItem(${JSON.stringify(marker)})==='done')return; for(const [key,value] of Object.entries(values))localStorage.setItem(key,value); localStorage.setItem(${JSON.stringify(marker)},'done'); })()`
     identifier = (await contents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source, worldName: 'desktop-session-restore' })).identifier
-    return { verify, cleanup }
+    return { verify, cleanup, warning }
   } catch (err) {
     await cleanup()
     console.warn('[会话恢复] 无法准备页面存储恢复，已跳过存储恢复保持页面可用:', err.message)
-    return { verify: async () => {}, cleanup: async () => {} }
+    return { verify: async () => {}, cleanup: async () => {}, warning: warning || '部分登录信息未能恢复，账号页面已打开，请刷新或重新授权。' }
   }
 }
 module.exports = { validateSessionSnapshot, restoreSessionSnapshot }

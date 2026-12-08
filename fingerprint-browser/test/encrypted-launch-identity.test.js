@@ -24,7 +24,9 @@ test('同一远端资源重复启动复用已打开环境，本机标识归一�
   assert(start >= 0 && end > start)
   // 执行实际主进程处理器并使用真实文件仓储，只隔离 Electron 窗口及密文传输入口。
   vm.runInNewContext(source.slice(start, end), {
-    require, fs, path, URL, validateSessionSnapshot, createProfileRecord, ProfileValidationError, assertTrusted () {}, assertFingerprintSave () {}, fingerprintRuntime: {}, attachAccountSessionObserver () {},
+    require, fs, path, URL, validateSessionSnapshot,
+    restoreSessionSnapshot: async (_contents, snapshot) => { importedSession = snapshot; return { verify: async () => {} } },
+    createProfileRecord, ProfileValidationError, assertTrusted () {}, assertFingerprintSave () {}, fingerprintRuntime: {}, attachAccountSessionObserver () {},
     encryptedLaunchRequests: { consume: () => ({ profile: structuredClone(decrypted), reference: structuredClone(reference) }) },
     environmentRepository: repository,
     platformRuntime: { load: async () => ({ runtime: { catalog: [{ key: 'douyin', url: 'https://creator.douyin.com/', origins: ['https://creator.douyin.com'] }] } }), bind () {} },
@@ -34,6 +36,7 @@ test('同一远端资源重复启动复用已打开环境，本机标识归一�
       async openEnvironment (environment, _policy, session) { importedSession = session; tabs.set(environment.id, ['test-tab']); await repository.update(environment.id, { status: 'open' }); return { tabId: 'test-tab' } },
       async reopen (id, _policy, session) { importedSession = session; tabs.set(id, ['test-tab']); return { tabId: 'test-tab' } },
       tabIdsForEnvironment: id => tabs.get(id) || [],
+      getTab: () => ({ view: { webContents: {} } }),
       async navigate (payload) { navigations.push(payload) },
       select () {}, setCapabilities () {}, updateEnvironmentProfile () {}
     }
@@ -56,7 +59,7 @@ test('同一远端资源重复启动复用已打开环境，本机标识归一�
   assert.equal(changed.ok, false)
   assert.match(changed.error, /服务端环境配置已变化/)
   assert.deepEqual(repository.get(first.environmentId).fingerprint, saved.fingerprint)
-  // 同设备授权后按账号打开，必须复用采集目录，不能重新写云端 Cookie。
+  // 同设备授权后按账号打开复用采集目录，同时恢复前端整理后保存的云端 Cookie。
   decrypted.fingerprint = structuredClone(saved.fingerprint)
   decrypted.url = 'https://creator.douyin.com/'
   decrypted.localSessionSource = { resourceId: reference.resourceId, operationId: 'isolated-authorization' }
@@ -68,10 +71,11 @@ test('同一远端资源重复启动复用已打开环境，本机标识归一�
   assert.equal(repository.list().length, 1)
   assert.equal(repository.get(first.environmentId).creationUrl, decrypted.url)
   assert.equal(navigations.at(-1).url, decrypted.url)
+  assert.equal(importedSession.version, 1, '已打开的本机授权标签也必须恢复保存后的会话')
   tabs.clear(); await repository.update(first.environmentId, { status: 'closed' })
   const localReopen = await launch({ sender: {} }, {})
   assert.equal(localReopen.ok, true, localReopen.error); assert.equal(localReopen.environmentId, first.environmentId)
-  assert.equal(importedSession, null)
+  assert.equal(importedSession.version, 1)
   assert.equal(repository.get(first.environmentId).creationUrl, decrypted.url)
   // 其他设备或新的授权任务没有匹配采集凭据，仍必须恢复云端会话。
   decrypted.localSessionSource.operationId = 'different-authorization'

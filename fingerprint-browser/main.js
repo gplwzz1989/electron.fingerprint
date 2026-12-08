@@ -16,7 +16,7 @@ const {
 } = require('./protocol-envelope')
 const capabilityRegistry = new TabCapabilities()
 const { SessionObserver } = require('./session-observer')
-const { validateSessionSnapshot } = require('./session-restore')
+const { validateSessionSnapshot, restoreSessionSnapshot } = require('./session-restore')
 let sessionObserver
 const { PlatformRuntime } = require('./platform-runtime')
 const { PlatformPackageManager } = require('./platform-package-manager')
@@ -1299,7 +1299,7 @@ function registerIpc () {
       const nativeId = 'remote-' + require('node:crypto').createHash('sha256').update(JSON.stringify(launchReference)).digest('hex')
       const legacy = !freshAuthorization && environmentRepository.list().find(item => item.profileId === profile.id && (!item.externalReference || JSON.stringify(item.externalReference) === JSON.stringify(reference)))
       profile.id = legacy ? legacy.profileId : nativeId
-      // 只有同来源、同团队、同授权任务的本机采集记录才能复用，跨设备仍走云端恢复。
+      // 只有同来源、同团队、同授权任务的本机采集目录才能复用；Cookie 仍恢复服务端保存的版本。
       let localSessionEnvironment = null
       const source = decrypted.localSessionSource
       if (typeof source?.resourceId === 'string' && typeof source.operationId === 'string' && source.operationId) {
@@ -1313,11 +1313,11 @@ function registerIpc () {
       }
       if (localSessionEnvironment) profile.id = localSessionEnvironment.profileId
       let restoredSession = null
-      if (!localSessionEnvironment && decrypted.session !== undefined) {
+      if (decrypted.session !== undefined) {
         try {
           restoredSession = validateSessionSnapshot(decrypted.session)
         } catch (sessionErr) {
-          console.warn('[会话恢复] 会话校验未通过，跳过恢复直接打开:', sessionErr?.message || sessionErr)
+          console.warn('[会话恢复] 会话校验未通过，跳过恢复继续打开。')
           restoredSession = null
         }
       }
@@ -1378,6 +1378,11 @@ function registerIpc () {
             return { ok: true, environmentId: existing.id, ...openResult }
           }
           const activeTab = tabBrowser.getTab?.(tabIds[0])
+          // 复用已打开的授权标签时也恢复保存后的会话，避免保留前端整理前的 Cookie 属性。
+          let activeRestore = null
+          if (restoredSession && activeTab?.view?.webContents) {
+            activeRestore = await restoreSessionSnapshot(activeTab.view.webContents, restoredSession, { dataDir: existing.dataDir })
+          }
           if (activeTab && !isWebsiteAccount && (decrypted.platformKey || decrypted.platform)) {
             const nextExpected = decrypted.platformUserId || ''
             const nextAccountId = decrypted.id
@@ -1394,9 +1399,10 @@ function registerIpc () {
             tabBrowser.notify?.()
           }
           if (payload.capabilities !== undefined) tabBrowser.setCapabilities({ ...payload, id: tabIds[0] })
-          if (localSessionEnvironment) await tabBrowser.navigate({ id: tabIds[0], url: profile.url, action: 'load' })
+          if (restoredSession || localSessionEnvironment) await tabBrowser.navigate({ id: tabIds[0], url: profile.url, action: 'load' })
+          if (activeRestore) await activeRestore.verify()
           tabBrowser.select(tabIds[0])
-          return { ok: true, environmentId: existing.id, tabId: tabIds[0], reused: true }
+          return { ok: true, environmentId: existing.id, tabId: tabIds[0], reused: true, warning: activeRestore?.warning || '' }
         }
         const isWebsite = decrypted.platform === 'website' || decrypted.id?.startsWith('web-') || decrypted.type === 'website'
         const authType = isWebsite ? 'custom' : (decrypted.platformKey || decrypted.platform ? 'platform' : null)
@@ -1591,9 +1597,8 @@ function registerIpc () {
             const readResult = await sessionObserver.read(job.owner, { id: job.id })
             storage = readResult.storage || job.storage || {}
           } catch {}
-          const domains = job.origins.map(origin => { try { return new URL(origin).hostname } catch { return '' } }).filter(Boolean)
           const allCookies = await contents.session.cookies.get({})
-          cookies = allCookies.filter(c => typeof c.domain === 'string' && domains.some(host => host === c.domain.replace(/^\./, '') || host.endsWith('.' + c.domain.replace(/^\./, ''))))
+          cookies = allCookies
           if (platformRuntime) {
             try {
               const platformKey = tab.authConfig?.task?.platformKey || tab.authConfig?.platformKey
@@ -1673,7 +1678,6 @@ function registerIpc () {
         if (expectedUserId && identity.platformUserId !== expectedUserId) throw new MediaClientError('ACCOUNT_MISMATCH', '当前登录账号与原账号不一致，未更新登录信息。')
         await contents.session.cookies.flushStore()
         cookies = await contents.session.cookies.get({})
-        cookies = cookies.filter(cookie => definition.origins.some(origin => { const host = new URL(origin).hostname; const domain = cookie.domain?.replace(/^\./, ''); return domain && (host === domain || host.endsWith('.' + domain)) }))
         storage = Object.fromEntries(Object.entries(storage).filter(([origin]) => definition.origins.includes(origin)).map(([origin, values]) => [origin, Object.fromEntries(Object.entries(values).filter(([key]) => definition.storageKeys.includes(key)))]))
         if (!cookies.length) throw new MediaClientError('SESSION_INCOMPLETE', '尚未取得有效登录信息，请完成登录后重试。')
         if (definition.requiredStorageKeys?.some(key => !storage[new URL(definition.url).origin]?.[key])) throw new MediaClientError('SESSION_INCOMPLETE', '平台登录会话尚未准备完整，请稍后重试。')
@@ -1702,40 +1706,8 @@ function registerIpc () {
           timestamp: Date.now()
         }
       } else {
-        const customHosts = new Set()
-        const addHostWithRelated = rawUrl => {
-          if (!rawUrl || typeof rawUrl !== 'string') return
-          try {
-            const h = new URL(rawUrl).hostname.toLowerCase()
-            if (!h) return
-            customHosts.add(h)
-            if (h === 'chatgpt.com' || h.endsWith('.chatgpt.com') || h === 'openai.com' || h.endsWith('.openai.com')) {
-              for (const related of ['chatgpt.com', 'chat.openai.com', 'openai.com', 'auth.openai.com', 'auth0.openai.com']) {
-                customHosts.add(related)
-              }
-            }
-          } catch {}
-        }
-        addHostWithRelated(currentUrl)
-        addHostWithRelated(tab.authConfig?.url)
-        let cookies = []
-        try {
-          const all = await contents.session.cookies.get({})
-          cookies = all.filter(c => {
-            if (!c?.domain || !c?.name?.trim()) return false
-            if (c.partitionKey !== undefined && c.partitionKey !== null) return false
-            const d = c.domain.replace(/^\./, '').toLowerCase()
-            for (const host of customHosts) {
-              if (host === d || host.endsWith('.' + d) || d.endsWith('.' + host)) return true
-            }
-            return false
-          })
-          if (!cookies.length) {
-            cookies = (await contents.session.cookies.get({ url: currentUrl })).filter(c => c?.name?.trim() && (c.partitionKey === undefined || c.partitionKey === null))
-          }
-        } catch {
-          cookies = (await contents.session.cookies.get({})).filter(c => c?.name?.trim() && (c.partitionKey === undefined || c.partitionKey === null))
-        }
+        // 当前隔离 Session 的 Cookie 全量采集，保留登录跳转过程中其他域的主票据。
+        const cookies = (await contents.session.cookies.get({})).filter(cookie => cookie?.name?.trim())
         let storage = {}
         try {
           const pageOrigin = new URL(currentUrl).origin

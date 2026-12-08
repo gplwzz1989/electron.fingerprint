@@ -8,8 +8,7 @@ const { ProfileValidationError } = require('./profile-store')
 async function readAccountSession (contents, origins, storage = {}) {
   if (contents.isDestroyed()) throw new Error('授权页面已关闭，请重新打开。')
   await contents.session.cookies.flushStore()
-  const domains = origins.map(origin => new URL(origin).hostname)
-  const cookies = (await contents.session.cookies.get({})).filter(cookie => cookie && typeof cookie.name === 'string' && cookie.name.trim().length > 0 && typeof cookie.domain === 'string' && domains.some(host => host === cookie.domain.replace(/^\./, '') || host.endsWith('.' + cookie.domain.replace(/^\./, ''))))
+  const cookies = (await contents.session.cookies.get({})).filter(cookie => cookie && typeof cookie.name === 'string' && cookie.name.trim().length > 0 && typeof cookie.domain === 'string')
   let url = ''
   if (!contents.isDestroyed()) {
     try {
@@ -172,8 +171,7 @@ class SessionObserver {
     }
     await job.contents.session.cookies.flushStore()
     this.get(owner, input.id)
-    const domains = job.origins.map(origin => new URL(origin).hostname)
-    let cookies = (await job.contents.session.cookies.get({})).filter(cookie => cookie && typeof cookie.name === 'string' && cookie.name.trim().length > 0 && typeof cookie.domain === 'string' && domains.some(host => host === cookie.domain.replace(/^\./, '') || host.endsWith('.' + cookie.domain.replace(/^\./, ''))))
+    let cookies = (await job.contents.session.cookies.get({})).filter(cookie => cookie && typeof cookie.name === 'string' && cookie.name.trim().length > 0 && typeof cookie.domain === 'string')
     if (authorization?.platform?.key === 'qiehao') {
       const nextYear = Math.floor(Date.now() / 1000) + 365 * 86400
       cookies = cookies.map(c => ({ ...c, expirationDate: c.expirationDate || nextYear }))
