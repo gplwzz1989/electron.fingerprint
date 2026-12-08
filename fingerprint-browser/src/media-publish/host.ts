@@ -54,6 +54,23 @@ class MediaPublishHost {
     return this.trustedLocalFiles.has(path.normalize(filePath).toLowerCase())
   }
 
+  private isTrustedLocalArticleContent(html: unknown): boolean {
+    if (typeof html !== 'string') return false
+    for (const match of html.matchAll(/\b(?:src|data-src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
+      const raw = (match[1] ?? match[2] ?? match[3] ?? '').replace(/&amp;/g, '&')
+      if (!raw || /^(?:https?:|data:|\/\/)/i.test(raw)) continue
+      let filePath = raw
+      if (raw.startsWith('local-media:')) {
+        try {
+          const url = new URL(raw)
+          filePath = url.searchParams.get('path') || decodeURIComponent(url.pathname)
+        } catch { return false }
+      }
+      if (!this.isTrustedLocalFile(filePath)) return false
+    }
+    return true
+  }
+
   interaction(payload: unknown): Promise<unknown> { return this.core().interaction(payload) }
 
   get available(): boolean { return Boolean(this.runtime?.available) }
@@ -190,6 +207,11 @@ class MediaPublishHost {
       if (!task.content?.content || typeof task.content.content !== 'string') throw new MediaClientError('INVALID_ARGUMENT', '文章内容不能为空。')
       assets = Array.isArray(task.content.covers?.images) ? task.content.covers.images : []
     } else throw new MediaClientError('CONTENT_TYPE_UNSUPPORTED', '当前客户端暂不支持此发布类型。')
+    if (task.contentType === 'article') {
+      const additionalArticles = task.platformOptions?.values?.additionalArticles
+      const extraBodies = Array.isArray(additionalArticles) ? additionalArticles.map(article => article && typeof article === 'object' && !Array.isArray(article) ? (article as Record<string, unknown>).content : undefined) : []
+      if (![task.content.content, ...extraBodies].every(content => this.isTrustedLocalArticleContent(content))) throw new MediaClientError('ASSET_INVALID', '正文包含未授权的本地素材，请重新选择。')
+    }
     for (const asset of assets) {
       const source = asset?.source as { kind?: unknown; url?: unknown; path?: unknown; headers?: unknown } | undefined;
       if (source?.kind === 'bytes' && task.contentType === 'article') {
