@@ -203,6 +203,15 @@ class MediaPublishHost {
     } else if (task.contentType === 'video') {
       if (!task.content?.video || !task.content.covers?.primary) throw new MediaClientError('INVALID_ARGUMENT', '发布任务缺少视频或主封面。')
       assets = [task.content.video, task.content.covers.primary, ...(task.content.covers.horizontal ? [task.content.covers.horizontal] : []), ...(task.content.covers.vertical ? [task.content.covers.vertical] : [])]
+      if (task.platformKey === 'wechat') {
+        const additionalVideos = task.platformOptions?.values?.additionalVideos
+        if (additionalVideos !== undefined && !Array.isArray(additionalVideos)) throw new MediaClientError('INVALID_ARGUMENT', '公众号其他视频素材格式无效。')
+        for (const item of Array.isArray(additionalVideos) ? additionalVideos : []) {
+          const video = item && typeof item === 'object' && !Array.isArray(item) ? (item                           ).video : undefined
+          const cover = item && typeof item === 'object' && !Array.isArray(item) ? (item                           ).cover : undefined
+          assets.push(video                       , cover                       )
+        }
+      }
     } else if (task.contentType === 'article') {
       if (!task.content?.title || typeof task.content.title !== 'string') throw new MediaClientError('INVALID_ARGUMENT', '文章标题不能为空。')
       if (!task.content?.content || typeof task.content.content !== 'string') throw new MediaClientError('INVALID_ARGUMENT', '文章内容不能为空。')
